@@ -411,7 +411,7 @@ export class Inspector {
         y = kit.section(y, 'STATUS');
         y = kit.row(
             y,
-            'State',
+            'Status',
             status.label,
             armyStatusColor(status)
         );

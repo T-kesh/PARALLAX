@@ -20,6 +20,7 @@ import {
 import { SettlementRenderer } from '../presentation/SettlementRenderer.ts';
 import { ArmyMarkerView } from '../presentation/ArmyMarkerView.ts';
 import { MapOverlays } from '../presentation/MapOverlays.ts';
+import { describeArmyStatus } from '../ui/ArmyStatus.ts';
 import {
     Hud,
     type HudRoutePreview,
@@ -1135,7 +1136,9 @@ export class Game extends Scene {
 
             if (result.status !== 'found') {
                 this.routeStatus = `Army order rejected: ${result.status}. ` +
-                    'The previous order remains active.';
+                    (this.army.movementOrder
+                        ? 'The previous order remains active.'
+                        : 'The army holds its current position.');
                 this.selectTile(tile);
                 return;
             }
@@ -1563,6 +1566,7 @@ export class Game extends Scene {
         );
         camera.centerOn(centerX, centerY);
         this.updateArmyMarkerScale();
+        this.clearHover();
     }
 
     private resetView() {
@@ -1577,6 +1581,7 @@ export class Game extends Scene {
         camera.setZoom(this.homeView.zoom);
         camera.setScroll(this.homeView.scrollX, this.homeView.scrollY);
         this.updateArmyMarkerScale();
+        this.clearHover();
     }
 
     private refreshHud() {
@@ -1585,6 +1590,21 @@ export class Game extends Scene {
         }
 
         this.hud.update(this.buildHudState());
+    }
+
+    /** Cost of the hex the army will enter next, pending or ordered. */
+    private nextStepCost(): number | null {
+        const pendingStep = this.movementController.pendingStep;
+        const coordinate = pendingStep?.destination ??
+            this.army.movementOrder?.remainingRoute[0] ??
+            null;
+
+        if (!coordinate) {
+            return null;
+        }
+
+        return this.hexGrid.get(coordinate.col, coordinate.row)
+            ?.movementCost ?? null;
     }
 
     private buildHudState(): HudState {
@@ -1598,17 +1618,7 @@ export class Game extends Scene {
                 this.selectedSettlement.row
             ) ?? null
             : null;
-        const pendingStep = this.movementController.pendingStep;
         const order = this.army.movementOrder;
-        const firstOrderCoordinate = pendingStep
-            ? pendingStep.destination
-            : order?.remainingRoute[0] ?? null;
-        const nextStepTile = firstOrderCoordinate
-            ? this.hexGrid.get(
-                firstOrderCoordinate.col,
-                firstOrderCoordinate.row
-            )
-            : undefined;
         const remainingRouteCost = order
             ? order.remainingRoute.reduce((total, coordinate) => {
                 const tile = this.hexGrid.get(coordinate.col, coordinate.row);
@@ -1628,7 +1638,7 @@ export class Game extends Scene {
             armyTile,
             armySelected: this.armySelected,
             armyAnimating: this.armyAnimating,
-            armyNextStepCost: nextStepTile?.movementCost ?? null,
+            armyNextStepCost: this.nextStepCost(),
             armyRemainingRouteCost: remainingRouteCost,
             routeStatus: this.routeStatus
         };
@@ -1814,13 +1824,15 @@ export class Game extends Scene {
                 this.overlays.drawHoverTile(armyTile, this.hexSize);
             }
 
-            const status = this.armyAnimating
-                ? 'Moving'
-                : this.army.movementOrder ? 'Ordered' : 'Holding';
+            const status = describeArmyStatus(
+                this.army,
+                this.armyAnimating,
+                this.nextStepCost()
+            );
             this.hud.showTooltip(
                 'Army I',
                 `${this.army.remainingMovement.toFixed(1)} / ` +
-                `${this.army.movementAllowance.toFixed(1)} MP · ${status}`,
+                `${this.army.movementAllowance.toFixed(1)} MP · ${status.label}`,
                 pointer.x,
                 pointer.y
             );
@@ -2051,6 +2063,7 @@ export class Game extends Scene {
         camera.scrollX = worldX - halfWidth - (localX - halfWidth) / zoom;
         camera.scrollY = worldY - halfHeight - (localY - halfHeight) / zoom;
         this.updateArmyMarkerScale();
+        this.clearHover();
     }
 
     private handleShutdown() {
