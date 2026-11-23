@@ -1,0 +1,688 @@
+import * as Phaser from 'phaser';
+import type { StrategicLocation } from '../../world/StrategicLocations.ts';
+import type { Region, WorldTile } from '../../world/WorldGenerator.ts';
+import {
+    COLORS,
+    DEPTH,
+    REGION_COLORS,
+    SETTLEMENT_META,
+    TERRAIN_META,
+    TEXT,
+    UI_LAYOUT,
+    formatCoordinates,
+    formatDefence,
+    formatIndex,
+    formatMovement
+} from './Theme.ts';
+import {
+    drawArmyGlyph,
+    drawCompass,
+    drawSettlementGlyph,
+    drawTerrainGlyph
+} from './UiIcons.ts';
+import { PanelKit, type PanelChip } from './PanelKit.ts';
+import type { HudState, HudSettlementContext } from './HudTypes.ts';
+
+const PANEL_HEIGHT = UI_LAYOUT.panelHeight;
+const CONTENT_X = 18;
+const CONTENT_WIDTH = UI_LAYOUT.panelWidth - 36;
+const CONTENT_RIGHT = CONTENT_X + CONTENT_WIDTH;
+
+/** Contextual dossier: campaign overview, territory, settlement or army. */
+export class Inspector {
+    private readonly scene: Phaser.Scene;
+    private readonly root: Phaser.GameObjects.Container;
+    private readonly chrome: Phaser.GameObjects.Graphics;
+    private readonly content: Phaser.GameObjects.Container;
+    private rules?: Phaser.GameObjects.Graphics;
+
+    constructor(scene: Phaser.Scene) {
+        this.scene = scene;
+        this.root = scene.add
+            .container(UI_LAYOUT.panelX, UI_LAYOUT.panelY)
+            .setScrollFactor(0)
+            .setDepth(DEPTH.hud);
+        this.chrome = scene.add.graphics();
+        this.content = scene.add.container(0, 0);
+        this.root.add([this.chrome, this.content]);
+        this.drawFrame();
+    }
+
+    render(state: HudState): void {
+        this.content.removeAll(true);
+
+        const rules = this.scene.add.graphics();
+        this.rules = rules;
+        this.content.add(rules);
+
+        const kit = new PanelKit(
+            this.scene,
+            this.content,
+            rules,
+            CONTENT_X,
+            CONTENT_WIDTH
+        );
+
+        if (state.armySelected) {
+            this.renderArmyPanel(kit, state);
+        } else if (state.settlement && state.tile) {
+            this.renderSettlementPanel(kit, state);
+        } else if (state.tile) {
+            this.renderTilePanel(kit, state);
+        } else {
+            this.renderOverviewPanel(kit, state);
+        }
+
+        const footer = state.armySelected
+            ? 'ESC  CANCEL COMMAND'
+            : state.tile ? 'ESC  CLEAR SELECTION' : 'SELECT A TILE OR BANNER';
+
+        kit.text(
+            CONTENT_X,
+            PANEL_HEIGHT - 26,
+            footer,
+            8,
+            TEXT.muted,
+            'body',
+            { letterSpacing: 1.3 }
+        );
+    }
+
+    getRenderables(): Phaser.GameObjects.GameObject[] {
+        return [this.root];
+    }
+
+    destroy(): void {
+        this.root.destroy(true);
+    }
+
+    private renderOverviewPanel(kit: PanelKit, state: HudState): void {
+        const regions: Region[] = [
+            'Western homeland',
+            'Neutral frontier',
+            'Eastern homeland'
+        ];
+        const terrains = [
+            'Grassland',
+            'Forest',
+            'Mountain',
+            'Water'
+        ] as const;
+        const widestRegion = Math.max(
+            1,
+            ...regions.map(region =>
+                state.world.settlementsByRegion[region]
+            )
+        );
+
+        let y = kit.header(
+            18,
+            'CAMPAIGN',
+            'Strategic Overview',
+            `${state.world.settlementCount} settlements · ` +
+            `${state.world.armyCount} army banner`,
+            {
+                color: COLORS.brassDim,
+                glyph: (graphics, x, y2, size) =>
+                    drawCompass(graphics, x, y2, size, COLORS.brass)
+            }
+        );
+
+        y = kit.section(y, 'WORLD');
+        y = kit.row(y, 'Campaign turn', String(state.world.turn).padStart(2, '0'));
+        y = kit.row(y, 'Settlements', String(state.world.settlementCount));
+        y = kit.row(y, 'Army banners', String(state.world.armyCount));
+
+        y = kit.section(y, 'ARMY');
+        y = kit.row(y, 'Banner', 'Army I');
+        y = kit.row(
+            y,
+            'Movement',
+            `${state.army.remainingMovement.toFixed(1)} / ` +
+            `${state.army.movementAllowance.toFixed(1)} MP`
+        );
+        y = kit.row(
+            y,
+            'Order',
+            state.armyAnimating
+                ? 'Moving'
+                : state.army.movementOrder
+                    ? 'Marching'
+                    : state.army.remainingMovement <= 0
+                        ? 'Exhausted'
+                        : 'Holding'
+        );
+
+        y = kit.section(y, 'SETTLEMENTS BY REGION');
+
+        for (const region of regions) {
+            y = this.regionRow(kit, y, region, state, widestRegion);
+        }
+
+        const tiers = ['Hamlet', 'Village', 'Town'] as const;
+
+        y = kit.section(y, 'SETTLEMENT TIERS');
+        y = kit.chipRow(
+            y,
+            tiers.map(tier => ({
+                label: `${tier} ${state.world.settlementsByType[tier]}`,
+                color: SETTLEMENT_META[tier].color
+            }))
+        );
+
+        y = kit.section(y, 'TERRAIN');
+
+        for (const terrain of terrains) {
+            const meta = TERRAIN_META[terrain];
+
+            y = this.terrainRow(
+                kit,
+                y,
+                terrain,
+                `${meta.movement}  ·  ${meta.defence}`
+            );
+        }
+
+        y = kit.section(y, 'FIELD NOTES');
+        kit.paragraph(
+            y,
+            'Select a tile, settlement or army banner to open its dossier. ' +
+            'Hover the map for terrain detail and a live route preview. ' +
+            'Counts and turn values reflect the generated world.'
+        );
+    }
+
+    private renderTilePanel(kit: PanelKit, state: HudState): void {
+        const tile = state.tile;
+
+        if (!tile) {
+            return;
+        }
+
+        const settlement = state.settlement;
+        let y = kit.header(
+            18,
+            settlement ? 'SETTLEMENT TERRITORY' : 'TERRITORY',
+            tile.terrain,
+            `${tile.region}  ·  ${formatCoordinates(tile.col, tile.row)}`,
+            {
+                color: TERRAIN_META[tile.terrain].color,
+                glyph: (graphics, x, y2, size) =>
+                    drawTerrainGlyph(
+                        graphics,
+                        tile.terrain,
+                        x,
+                        y2,
+                        size,
+                        TERRAIN_META[tile.terrain].color
+                    )
+            }
+        );
+
+        y = kit.chipRow(y, this.tileChips(tile, settlement));
+
+        y = kit.section(y, 'MOVEMENT & DEFENCE');
+        y = kit.row(y, 'Movement cost', formatMovement(tile.movementCost));
+        y = kit.row(y, 'Defence', formatDefence(tile.defenceModifier));
+        y = kit.row(y, 'Traversable', tile.traversable ? 'Yes' : 'No');
+
+        y = kit.section(y, 'TERRAIN PROFILE');
+        y = kit.meter(
+            y,
+            'Elevation',
+            `${formatIndex(tile.elevation)} / 100`,
+            tile.elevation,
+            COLORS.brass
+        );
+        y = kit.meter(
+            y,
+            'Slope',
+            `${formatIndex(tile.slope)} / 100`,
+            tile.slope,
+            COLORS.terracotta
+        );
+        y = kit.meter(
+            y,
+            'Moisture',
+            `${formatIndex(tile.moisture)} / 100`,
+            tile.moisture,
+            COLORS.verdigris
+        );
+        y = kit.meter(
+            y,
+            'Temperature',
+            `${formatIndex(tile.temperature)} / 100`,
+            tile.temperature,
+            COLORS.ochre
+        );
+
+        y = kit.section(y, 'STRATEGIC NOTES');
+        y = kit.note(y, this.describeTile(tile, settlement));
+
+        if (settlement) {
+            y = kit.section(y, 'SETTLEMENT');
+            y = kit.row(y, 'Type', settlement.settlementType);
+            y = kit.row(
+                y,
+                'Coordinates',
+                formatCoordinates(settlement.col, settlement.row)
+            );
+
+            if (state.settlementContext) {
+                y = kit.row(
+                    y,
+                    'Approaches',
+                    String(state.settlementContext.approaches)
+                );
+            }
+        }
+    }
+
+    private renderSettlementPanel(kit: PanelKit, state: HudState): void {
+        const settlement = state.settlement;
+        const tile = state.tile;
+
+        if (!settlement || !tile) {
+            return;
+        }
+
+        const meta = SETTLEMENT_META[settlement.settlementType];
+        const context = state.settlementContext;
+        let y = kit.header(
+            18,
+            'SETTLEMENT',
+            settlement.settlementType,
+            `${tile.region}  ·  ${formatCoordinates(settlement.col, settlement.row)}`,
+            {
+                color: meta.color,
+                glyph: (graphics, x, y2, size) =>
+                    drawSettlementGlyph(graphics, x, y2, size, meta.color)
+            }
+        );
+
+        const chips: PanelChip[] = [
+            { label: settlement.settlementType, color: meta.color },
+            { label: tile.region, color: REGION_COLORS[tile.region] }
+        ];
+
+        if (context?.riverAccess) {
+            chips.push({ label: 'River access', color: COLORS.verdigris });
+        }
+
+        if (context?.passAccess) {
+            chips.push({ label: 'Pass access', color: COLORS.brass });
+        }
+
+        y = kit.chipRow(y, chips);
+
+        y = kit.section(y, 'SITE');
+        y = kit.row(y, 'Terrain', tile.terrain);
+        y = kit.row(y, 'Movement cost', formatMovement(tile.movementCost));
+        y = kit.row(y, 'Defence', formatDefence(tile.defenceModifier));
+        y = kit.row(
+            y,
+            'Approaches',
+            context ? String(context.approaches) : 'Unknown'
+        );
+
+        y = kit.section(y, 'TERRAIN PROFILE');
+        y = kit.meter(
+            y,
+            'Elevation',
+            `${formatIndex(tile.elevation)} / 100`,
+            tile.elevation,
+            COLORS.brass
+        );
+        y = kit.meter(
+            y,
+            'Slope',
+            `${formatIndex(tile.slope)} / 100`,
+            tile.slope,
+            COLORS.terracotta
+        );
+        y = kit.meter(
+            y,
+            'Moisture',
+            `${formatIndex(tile.moisture)} / 100`,
+            tile.moisture,
+            COLORS.verdigris
+        );
+        y = kit.meter(
+            y,
+            'Temperature',
+            `${formatIndex(tile.temperature)} / 100`,
+            tile.temperature,
+            COLORS.ochre
+        );
+
+        y = kit.section(y, 'STRATEGIC VALUE');
+        y = kit.row(y, 'River access', context?.riverAccess ? 'Yes' : 'No');
+        y = kit.row(y, 'Mountain pass', context?.passAccess ? 'Yes' : 'No');
+        y = kit.row(
+            y,
+            'Defensible site',
+            tile.defenceModifier > 0 ? 'Yes' : 'Open ground'
+        );
+
+        y = kit.section(y, 'NOTES');
+        kit.note(y, this.describeSettlement(tile, settlement, context));
+    }
+
+    private renderArmyPanel(kit: PanelKit, state: HudState): void {
+        const army = state.army;
+        const order = army.movementOrder;
+        const ratio = army.movementAllowance <= 0
+            ? 0
+            : Phaser.Math.Clamp(
+                army.remainingMovement / army.movementAllowance,
+                0,
+                1
+            );
+        let y = kit.header(
+            18,
+            'COMMAND',
+            'Army I',
+            `${state.armyTile?.terrain ?? 'Unknown terrain'}  ·  ` +
+            `${formatCoordinates(army.position.col, army.position.row)}`,
+            {
+                color: COLORS.oxblood,
+                glyph: (graphics, x, y2, size) =>
+                    drawArmyGlyph(
+                        graphics,
+                        x,
+                        y2,
+                        size,
+                        COLORS.oxblood,
+                        COLORS.parchment
+                    )
+            }
+        );
+
+        y = kit.meter(
+            y,
+            'Movement',
+            `${army.remainingMovement.toFixed(1)} / ` +
+            `${army.movementAllowance.toFixed(1)} MP`,
+            ratio,
+            COLORS.verdigris
+        );
+
+        y = kit.section(y, 'STATUS');
+        y = kit.row(
+            y,
+            'Order',
+            state.armyAnimating ? 'Moving' : order ? 'Marching' : 'Holding'
+        );
+        y = kit.row(
+            y,
+            'Position',
+            formatCoordinates(army.position.col, army.position.row)
+        );
+        y = kit.row(y, 'Terrain', state.armyTile?.terrain ?? 'Unknown');
+
+        if (order) {
+            y = kit.section(y, 'ROUTE');
+            y = kit.row(
+                y,
+                'Destination',
+                formatCoordinates(order.destination.col, order.destination.row)
+            );
+            y = kit.row(
+                y,
+                'Steps remaining',
+                String(order.remainingRoute.length)
+            );
+            y = kit.row(
+                y,
+                'Route cost',
+                state.armyRemainingRouteCost === null
+                    ? '—'
+                    : `${state.armyRemainingRouteCost.toFixed(1)} MP`
+            );
+            y = kit.row(
+                y,
+                'Next step',
+                formatMovement(state.armyNextStepCost)
+            );
+        }
+
+        y = kit.section(y, 'COMMAND');
+        let guidance: string;
+
+        if (state.armyAnimating) {
+            guidance = 'Movement is in progress. The next hex commits when ' +
+                'the animation completes.';
+        } else if (order) {
+            guidance = 'Click a traversable tile to replace the current order. ' +
+                'Esc or Cancel Order stops the march.';
+        } else if (army.remainingMovement <= 0) {
+            guidance = 'Movement is exhausted. End turn to replenish the army.';
+        } else {
+            guidance = 'Click a traversable tile to issue a movement order. ' +
+                'Hover the map for a route and cost preview.';
+        }
+
+        y = kit.paragraph(y, guidance);
+
+        if (state.routeStatus) {
+            kit.text(
+                CONTENT_X,
+                Math.min(y + 2, PANEL_HEIGHT - 52),
+                state.routeStatus,
+                8,
+                TEXT.muted,
+                'body',
+                {
+                    wordWrapWidth: CONTENT_WIDTH,
+                    lineSpacing: 2
+                }
+            );
+        }
+    }
+
+    private tileChips(
+        tile: WorldTile,
+        settlement: StrategicLocation | null
+    ): PanelChip[] {
+        const chips: PanelChip[] = [
+            { label: tile.region, color: REGION_COLORS[tile.region] }
+        ];
+
+        if (settlement) {
+            chips.push({
+                label: settlement.settlementType,
+                color: SETTLEMENT_META[settlement.settlementType].color
+            });
+        }
+
+        if (tile.riverFlow > 0 || tile.riverTo !== null) {
+            chips.push({ label: 'River', color: COLORS.verdigris });
+        }
+
+        if (tile.mountainPassId !== null) {
+            chips.push({ label: 'Mountain pass', color: COLORS.brass });
+        }
+
+        if (!tile.traversable) {
+            chips.push({ label: 'Impassable', color: COLORS.terracotta });
+        }
+
+        return chips;
+    }
+
+    private regionRow(
+        kit: PanelKit,
+        y: number,
+        region: Region,
+        state: HudState,
+        widest: number
+    ): number {
+        const count = state.world.settlementsByRegion[region];
+        const barWidth = 54;
+        const barX = CONTENT_RIGHT - 74;
+
+        kit.text(CONTENT_X + 11, y, region, 9, TEXT.secondary, 'body');
+        kit.text(
+            CONTENT_RIGHT,
+            y,
+            String(count),
+            9.5,
+            count > 0 ? TEXT.primary : TEXT.muted,
+            'body',
+            { originX: 1, originY: 0 }
+        );
+
+        const rules = this.rules;
+
+        if (rules) {
+            rules.fillStyle(REGION_COLORS[region], 0.95);
+            rules.fillCircle(CONTENT_X + 3, y + 6, 3);
+            rules.fillStyle(COLORS.panelDeep, 0.9);
+            rules.fillRoundedRect(barX, y + 5, barWidth, 4, 2);
+            rules.lineStyle(1, COLORS.lineSoft, 0.75);
+            rules.strokeRoundedRect(barX, y + 5, barWidth, 4, 2);
+            rules.fillStyle(REGION_COLORS[region], 0.55);
+            rules.fillRoundedRect(
+                barX,
+                y + 5,
+                Math.max(1, barWidth * (count / widest)),
+                4,
+                2
+            );
+        }
+
+        return y + 19;
+    }
+
+    private terrainRow(
+        kit: PanelKit,
+        y: number,
+        terrain: keyof typeof TERRAIN_META,
+        value: string
+    ): number {
+        const meta = TERRAIN_META[terrain];
+        const rules = this.rules;
+
+        if (rules) {
+            drawTerrainGlyph(
+                rules,
+                terrain,
+                CONTENT_X + 5,
+                y + 6,
+                5,
+                meta.color
+            );
+        }
+
+        kit.text(CONTENT_X + 17, y, terrain, 9, TEXT.secondary, 'body');
+        kit.text(
+            CONTENT_RIGHT,
+            y,
+            value,
+            8.5,
+            TEXT.primary,
+            'body',
+            { originX: 1, originY: 0, align: 'right' }
+        );
+
+        return y + 19;
+    }
+
+    private describeTile(
+        tile: WorldTile,
+        settlement: StrategicLocation | null
+    ): string {
+        const parts: string[] = [
+            `${tile.terrain} in the ${tile.region.toLowerCase()}.`
+        ];
+
+        if (tile.riverFlow > 0 || tile.riverTo !== null) {
+            parts.push('A river crosses this tile.');
+        }
+
+        if (tile.mountainPassId !== null) {
+            parts.push(
+                tile.isMountainPass
+                    ? 'A pass cuts through the range here.'
+                    : 'This tile forms part of a mountain-pass corridor.'
+            );
+        } else if (tile.mountainRangeId !== null) {
+            parts.push(`Part of mountain range ${tile.mountainRangeId + 1}.`);
+        }
+
+        if (settlement) {
+            parts.push(
+                `A ${settlement.settlementType.toLowerCase()} stands here.`
+            );
+        }
+
+        if (tile.terrain === 'Water') {
+            parts.push('Open water. Armies cannot cross.');
+        } else if (!tile.traversable) {
+            parts.push('Impassable to armies.');
+        } else {
+            parts.push('Traversable by armies.');
+        }
+
+        return parts.join(' ');
+    }
+
+    private describeSettlement(
+        tile: WorldTile,
+        settlement: StrategicLocation,
+        context: HudSettlementContext | null
+    ): string {
+        const parts: string[] = [
+            `A ${settlement.settlementType.toLowerCase()} in the ` +
+            `${tile.region.toLowerCase()}.`
+        ];
+
+        if (context?.riverAccess) {
+            parts.push('It has river access.');
+        }
+
+        if (context?.passAccess) {
+            parts.push('It lies on a mountain-pass route.');
+        }
+
+        if (tile.defenceModifier > 0) {
+            parts.push('The surrounding terrain favours defenders.');
+        }
+
+        if (context) {
+            parts.push(`${context.approaches} accessible approaches.`);
+        }
+
+        return parts.join(' ');
+    }
+
+    private drawFrame(): void {
+        const graphics = this.chrome;
+        const width = UI_LAYOUT.panelWidth;
+        const height = PANEL_HEIGHT;
+
+        graphics.fillStyle(COLORS.shadow, 0.3);
+        graphics.fillRoundedRect(4, 5, width, height, 6);
+        graphics.fillStyle(COLORS.panel, 0.97);
+        graphics.fillRoundedRect(0, 0, width, height, 6);
+        graphics.lineStyle(1, COLORS.line, 0.95);
+        graphics.strokeRoundedRect(0, 0, width, height, 6);
+        graphics.lineStyle(1, COLORS.parchment, 0.1);
+        graphics.lineBetween(14, 1, width - 14, 1);
+
+        graphics.fillStyle(COLORS.panelGlass, 0.55);
+        graphics.fillRoundedRect(1, 1, width - 2, 74, 5);
+        graphics.fillStyle(COLORS.panel, 0.25);
+        graphics.fillRoundedRect(1, 58, width - 2, 22, 3);
+
+        graphics.lineStyle(1, COLORS.lineSoft, 0.9);
+        graphics.lineBetween(
+            CONTENT_X,
+            height - 34,
+            CONTENT_RIGHT,
+            height - 34
+        );
+        graphics.lineStyle(1, COLORS.brass, 0.28);
+        graphics.lineBetween(CONTENT_X, height - 33, CONTENT_X + 24, height - 33);
+    }
+}

@@ -1,0 +1,1951 @@
+import * as Phaser from 'phaser';
+import { Scene } from 'phaser';
+import {
+    WorldGenerator,
+    type Region,
+    type WorldTile
+} from '../../world/WorldGenerator.ts';
+import type {
+    SettlementType,
+    StrategicLocation
+} from '../../world/StrategicLocations.ts';
+import { HexGrid } from '../../world/HexGrid.ts';
+import { findHexPath } from '../../world/HexPathfinding.ts';
+import { SeededRandom } from '../../world/SeededRandom.ts';
+import {
+    ArmyMovementController,
+    createArmy,
+    type Army
+} from '../../world/ArmyMovement.ts';
+import { SettlementRenderer } from '../presentation/SettlementRenderer.ts';
+import { ArmyMarkerView } from '../presentation/ArmyMarkerView.ts';
+import { MapOverlays } from '../presentation/MapOverlays.ts';
+import {
+    Hud,
+    type HudSettlementContext,
+    type HudState,
+    type HudWorldSummary
+} from '../ui/Hud.ts';
+import {
+    MAP_VIEWPORT,
+    SETTLEMENT_META,
+    UI_LAYOUT,
+    formatCoordinates,
+    formatDefence,
+    formatMovement
+} from '../ui/Theme.ts';
+
+interface MapTile extends WorldTile {
+    x: number;
+    y: number;
+}
+
+export class Game extends Scene {
+    private readonly columns = 30;
+    private readonly rows = 24;
+    private readonly hexSize = 30;
+    private readonly originX = 80;
+    private readonly originY = 80;
+    private readonly worldSeed = 'parallax-alpha-002';
+    private readonly terrainTextureKey = `parallax-terrain-v2-${this.worldSeed}`;
+
+    private readonly tiles: MapTile[] = [];
+    private readonly locationsByCoordinate = new Map<number, StrategicLocation>();
+    private hexGrid!: HexGrid<MapTile>;
+    private overlays!: MapOverlays;
+    private settlementRenderer!: SettlementRenderer;
+    private armyView!: ArmyMarkerView;
+    private hud!: Hud;
+    private uiCamera!: Phaser.Cameras.Scene2D.Camera;
+    private mapRenderables: Phaser.GameObjects.GameObject[] = [];
+    private artRandom!: SeededRandom;
+    private army!: Army;
+    private movementController!: ArmyMovementController<MapTile>;
+    private routeOrigin: MapTile | null = null;
+    private selectedTile: MapTile | null = null;
+    private selectedSettlement: StrategicLocation | null = null;
+    private hoveredTile: MapTile | null = null;
+    private hoveredSettlement: StrategicLocation | null = null;
+    private routeStatus = 'Select a tile, settlement or army banner.';
+    private armySelected = false;
+    private armyAnimating = false;
+    private animationEpoch = 0;
+    private endTurnKeyHeld = false;
+    private turn = 1;
+
+    private dragging = false;
+    private dragMoved = false;
+    private dragX = 0;
+    private dragY = 0;
+
+    constructor() {
+        super('Game');
+    }
+
+    create() {
+        this.animationEpoch++;
+        if (this.movementController) {
+            this.movementController.reset();
+        }
+        this.armyAnimating = false;
+        this.armySelected = false;
+        this.routeOrigin = null;
+        this.selectedTile = null;
+        this.selectedSettlement = null;
+        this.hoveredTile = null;
+        this.hoveredSettlement = null;
+        this.routeStatus = 'Select a tile, settlement or army banner.';
+        this.turn = 1;
+        this.dragging = false;
+        this.dragMoved = false;
+        this.endTurnKeyHeld = false;
+        this.cameras.main.setBackgroundColor('#0b1719');
+        const worldBounds = this.generateWorld();
+        this.createHud();
+        this.createUiCamera();
+        this.configureCamera(worldBounds.width, worldBounds.height);
+
+        this.input.on('pointerdown', this.handlePointerDown, this);
+        this.input.on('pointerup', this.handlePointerUp, this);
+        this.input.on('pointerupoutside', this.handlePointerUpOutside, this);
+        this.input.on('pointermove', this.handlePointerMove, this);
+        this.input.on('wheel', this.handleWheel, this);
+        this.input.keyboard?.on('keydown-ESC', this.handleEscape, this);
+        this.input.keyboard?.on('keydown-T', this.handleEndTurnKeyDown, this);
+        this.input.keyboard?.on('keyup-T', this.handleEndTurnKeyUp, this);
+        this.events.once('shutdown', this.handleShutdown, this);
+    }
+
+    private generateWorld(): { width: number; height: number } {
+        const world = new WorldGenerator(this.worldSeed)
+            .generate(this.columns, this.rows);
+        const horizontalSpacing = this.hexSize * 1.5;
+        const verticalSpacing = Math.sqrt(3) * this.hexSize;
+
+        this.tiles.length = 0;
+
+        for (const worldTile of world.tiles) {
+            const x = this.originX + worldTile.col * horizontalSpacing;
+            const y = this.originY +
+                worldTile.row * verticalSpacing +
+                (worldTile.col % 2) * verticalSpacing / 2;
+            const tile: MapTile = { ...worldTile, x, y };
+
+            this.tiles.push(tile);
+        }
+
+        this.hexGrid = new HexGrid(this.columns, this.rows, this.tiles);
+        this.locationsByCoordinate.clear();
+        for (const location of world.locations) {
+            this.locationsByCoordinate.set(
+                this.tileKey(location.col, location.row),
+                location
+            );
+        }
+
+        const worldWidth = Math.ceil(
+            this.originX * 2 +
+            (this.columns - 1) * horizontalSpacing +
+            this.hexSize
+        );
+        const worldHeight = Math.ceil(
+            this.originY * 2 +
+            (this.rows - 1) * verticalSpacing +
+            verticalSpacing / 2 +
+            this.hexSize
+        );
+
+        if (!this.textures.exists(this.terrainTextureKey)) {
+            this.bakeTerrainTexture(worldWidth, worldHeight);
+        }
+
+        const terrainImage = this.add.image(
+            worldWidth / 2,
+            worldHeight / 2,
+            this.terrainTextureKey
+        ).setDepth(0);
+
+        this.overlays = new MapOverlays(this);
+        this.settlementRenderer = new SettlementRenderer(
+            this,
+            this.hexSize,
+            (col, row) => this.hexGrid.get(col, row)
+        );
+        this.settlementRenderer.render(world.locations);
+        this.createArmyMarker();
+        this.mapRenderables = [
+            terrainImage,
+            ...this.overlays.getRenderables(),
+            ...this.settlementRenderer.getRenderables(),
+            this.armyView.container
+        ];
+
+        const terrainCounts: Record<string, number> = {};
+
+        for (const tile of this.tiles) {
+            terrainCounts[tile.terrain] =
+                (terrainCounts[tile.terrain] ?? 0) + 1;
+        }
+
+        console.info('PARALLAX WORLD GENERATED', {
+            seed: world.seed,
+            dimensions: `${world.width} x ${world.height}`,
+            tiles: world.tiles.length,
+            terrain: terrainCounts,
+            riverTiles: this.tiles.filter(tile => tile.riverFlow > 0).length
+        });
+
+        return { width: worldWidth, height: worldHeight };
+    }
+
+    private bakeTerrainTexture(width: number, height: number) {
+        const texture = this.textures.createCanvas(
+            this.terrainTextureKey,
+            width,
+            height
+        );
+
+        if (!texture) {
+            throw new Error(`Unable to create terrain texture "${this.terrainTextureKey}".`);
+        }
+
+        this.paintTerrainField(texture.getContext(), width, height);
+        texture.refresh();
+
+        const details = this.add.graphics().setDepth(-1);
+        const hydrology = this.add.graphics().setDepth(-1);
+
+        this.artRandom = new SeededRandom(`${this.worldSeed}-terrain-art`);
+
+        for (const tile of this.tiles) {
+            if (tile.terrain === 'Water') {
+                this.drawWaterDetails(details, tile);
+            } else if (tile.terrain === 'Mountain') {
+                if (!tile.isMountainPass) {
+                    this.drawMountainRange(details, tile);
+                }
+            } else if (tile.terrain === 'Forest') {
+                this.drawForest(details, tile);
+            } else {
+                this.drawGrassDetails(details, tile);
+            }
+
+            if (
+                tile.terrain !== 'Water' &&
+                tile.terrain !== 'Mountain' &&
+                tile.elevation > 0.54
+            ) {
+                this.drawHill(details, tile);
+            }
+        }
+
+        this.drawMountainPasses(details);
+        this.drawShorelines(details);
+        this.drawRivers(hydrology);
+
+        details.generateTexture(this.terrainTextureKey, width, height);
+        hydrology.generateTexture(this.terrainTextureKey, width, height);
+
+        details.destroy();
+        hydrology.destroy();
+    }
+
+    private paintTerrainField(
+        context: CanvasRenderingContext2D,
+        width: number,
+        height: number
+    ) {
+        const colors = new Uint32Array(this.columns * this.rows);
+
+        for (const tile of this.tiles) {
+            const neighbors = this.getNeighborTiles(tile);
+            const forestNeighbors = neighbors.filter(
+                neighbor => neighbor.terrain === 'Forest'
+            ).length;
+            const coastNeighbors = neighbors.filter(
+                neighbor => neighbor.terrain !== 'Water'
+            ).length;
+
+            colors[this.tileKey(tile.col, tile.row)] = this.getTerrainColor(
+                tile,
+                forestNeighbors,
+                coastNeighbors
+            );
+        }
+
+        const image = context.createImageData(width, height);
+        const data = image.data;
+        const background = [20, 40, 45];
+        const horizontalSpacing = this.hexSize * 1.5;
+        const verticalSpacing = Math.sqrt(3) * this.hexSize;
+        const influenceRadius = this.hexSize * 1.8;
+        const influenceRadiusSquared = influenceRadius * influenceRadius;
+
+        for (let y = 0; y < height; y++) {
+            const pixelY = y + 0.5;
+
+            for (let x = 0; x < width; x++) {
+                const pixelX = x + 0.5;
+                const estimatedCol = Math.round(
+                    (pixelX - this.originX) / horizontalSpacing
+                );
+                let red = 0;
+                let green = 0;
+                let blue = 0;
+                let totalWeight = 0;
+
+                for (
+                    let col = estimatedCol - 1;
+                    col <= estimatedCol + 1;
+                    col++
+                ) {
+                    if (col < -1 || col > this.columns) {
+                        continue;
+                    }
+
+                    const columnOriginY = this.originY +
+                        (Math.abs(col % 2) === 1 ? verticalSpacing / 2 : 0);
+                    const estimatedRow = Math.round(
+                        (pixelY - columnOriginY) / verticalSpacing
+                    );
+
+                    for (
+                        let row = estimatedRow - 1;
+                        row <= estimatedRow + 1;
+                        row++
+                    ) {
+                        if (row < -1 || row > this.rows) {
+                            continue;
+                        }
+
+                        const tileX = this.originX + col * horizontalSpacing;
+                        const tileY = columnOriginY + row * verticalSpacing;
+                        const deltaX = pixelX - tileX;
+                        const deltaY = pixelY - tileY;
+                        const distanceSquared =
+                            deltaX * deltaX + deltaY * deltaY;
+
+                        if (distanceSquared >= influenceRadiusSquared) {
+                            continue;
+                        }
+
+                        const distance = Math.sqrt(distanceSquared);
+                        const weight = Math.pow(
+                            1 - distance / influenceRadius,
+                            2
+                        );
+                        const color = col >= 0 &&
+                            col < this.columns &&
+                            row >= 0 &&
+                            row < this.rows
+                            ? colors[this.tileKey(col, row)]
+                            : (background[0] << 16) |
+                                (background[1] << 8) |
+                                background[2];
+
+                        red += ((color >> 16) & 255) * weight;
+                        green += ((color >> 8) & 255) * weight;
+                        blue += (color & 255) * weight;
+                        totalWeight += weight;
+                    }
+                }
+
+                const offset = (y * width + x) * 4;
+
+                if (totalWeight > 0) {
+                    data[offset] = red / totalWeight;
+                    data[offset + 1] = green / totalWeight;
+                    data[offset + 2] = blue / totalWeight;
+                } else {
+                    data[offset] = background[0];
+                    data[offset + 1] = background[1];
+                    data[offset + 2] = background[2];
+                }
+
+                data[offset + 3] = 255;
+            }
+        }
+
+        context.putImageData(image, 0, 0);
+    }
+
+    private getTerrainColor(
+        tile: MapTile,
+        forestNeighbors: number,
+        coastNeighbors: number
+    ): number {
+        let color: number;
+
+        switch (tile.terrain) {
+            case 'Water':
+                color = this.mixColors(
+                    0x214d68,
+                    0x4e8f91,
+                    this.clamp(
+                        1 - tile.waterDepth + coastNeighbors * 0.035,
+                        0,
+                        1
+                    )
+                );
+                break;
+
+            case 'Forest':
+                color = this.mixColors(
+                    0x365a43,
+                    0x58764d,
+                    this.clamp(
+                        tile.elevation * 0.55 + forestNeighbors * 0.025,
+                        0,
+                        1
+                    )
+                );
+                break;
+
+            case 'Mountain':
+                color = this.mixColors(
+                    0x777b73,
+                    0x999486,
+                    this.clamp((tile.elevation - 0.58) * 2.8, 0, 1)
+                );
+                break;
+
+            case 'Grassland':
+                color = this.mixColors(
+                    0x6d8650,
+                    0x9a9b63,
+                    this.clamp((tile.elevation - 0.37) * 1.8, 0, 1)
+                );
+                break;
+        }
+
+        let gradientX = 0;
+        let gradientY = 0;
+        const neighbors = this.getNeighborTiles(tile);
+
+        for (const neighbor of neighbors) {
+            const dx = neighbor.x - tile.x;
+            const dy = neighbor.y - tile.y;
+            const distance = Math.hypot(dx, dy);
+            const rise = neighbor.elevation - tile.elevation;
+
+            gradientX += rise * dx / distance;
+            gradientY += rise * dy / distance;
+        }
+
+        if (neighbors.length > 0) {
+            gradientX /= neighbors.length;
+            gradientY /= neighbors.length;
+        }
+
+        const reliefLight = 0.96 +
+            (gradientX * 0.65 + gradientY * 0.75) * 2.8 -
+            tile.slope * 0.08;
+
+        return this.shadeColor(color, this.clamp(reliefLight, 0.76, 1.14));
+    }
+
+    private drawHill(graphics: Phaser.GameObjects.Graphics, tile: MapTile) {
+        const intensity = this.clamp((tile.elevation - 0.52) / 0.28, 0, 1);
+        const chance = tile.terrain === 'Mountain' ? 0.38 : 0.46;
+
+        if (this.artRandom.next() > chance) {
+            return;
+        }
+
+        const centerX = tile.x + this.artRandom.range(-3, 3);
+        const centerY = tile.y + this.artRandom.range(-3, 3);
+        const radiusX = this.artRandom.range(17, 26) + intensity * 4;
+        const radiusY = this.artRandom.range(8, 13) + intensity * 2;
+        const points = this.makeBlob(
+            centerX,
+            centerY,
+            radiusX,
+            radiusY,
+            7,
+            0.72,
+            1.15
+        );
+        const shadow = this.offsetPoints(points, 4, 5);
+        const surface = this.mixColors(
+            this.getPlainColor(tile),
+            0xb5b87a,
+            0.18 + intensity * 0.17
+        );
+        const center = [centerX, centerY];
+
+        graphics.fillStyle(0x263a2b, 0.36);
+        this.fillPolygon(graphics, shadow);
+        graphics.fillStyle(surface, 0.92);
+        this.fillPolygon(graphics, points);
+        graphics.fillStyle(this.shadeColor(surface, 1.14), 0.6);
+        this.fillPolygon(graphics, [
+            ...points.slice(0, 2),
+            ...center,
+            ...points.slice(-2)
+        ]);
+        graphics.fillStyle(this.shadeColor(surface, 0.72), 0.35);
+        this.fillPolygon(graphics, [
+            ...points.slice(2, 4),
+            ...center,
+            ...points.slice(1, 2)
+        ]);
+        graphics.lineStyle(1, 0xd7d9a1, 0.28);
+        this.strokeOpenPath(graphics, points.slice(0, 5));
+    }
+
+    private drawMountainRange(
+        graphics: Phaser.GameObjects.Graphics,
+        tile: MapTile
+    ) {
+        const mountainNeighbors = this.getNeighborTiles(tile).filter(
+            neighbor => neighbor.terrain === 'Mountain'
+        );
+        const hasHigherRidge = mountainNeighbors.some(
+            neighbor => neighbor.mountainFactor > tile.mountainFactor
+        );
+
+        if (hasHigherRidge) {
+            this.drawMountainShoulder(graphics, tile);
+            return;
+        }
+
+        const mainX = tile.x + this.artRandom.range(-10, 10);
+        const peakCount = tile.mountainFactor > 0.9 &&
+            this.artRandom.next() > 0.48
+            ? 2
+            : 1;
+
+        for (let peak = 0; peak < peakCount; peak++) {
+            const offset = peak === 0
+                ? 0
+                : this.artRandom.range(-18, 18);
+            const width = this.artRandom.range(16, 23);
+            const height = this.artRandom.range(27, 38) +
+                (tile.elevation - 0.65) * 34;
+            const x = mainX + offset;
+            const baseY = tile.y + this.artRandom.range(10, 17);
+            const tipY = baseY - height;
+            const leftX = x - width;
+            const rightX = x + width;
+            const centerY = baseY - height * 0.24;
+
+            graphics.fillStyle(0x303b37, 0.46);
+            this.fillPolygon(graphics, [
+                leftX + 4, baseY + 5,
+                x + 5, tipY + 4,
+                rightX + 7, baseY + 5,
+                x + 7, baseY + 7
+            ]);
+
+            graphics.fillStyle(0x85877d, 1);
+            this.fillPolygon(graphics, [
+                leftX, baseY,
+                x, tipY,
+                rightX, baseY,
+                x, baseY + 4
+            ]);
+
+            graphics.fillStyle(0xb5b3a2, 1);
+            this.fillPolygon(graphics, [
+                leftX, baseY,
+                x, tipY,
+                x, centerY
+            ]);
+
+            graphics.fillStyle(0x626963, 1);
+            this.fillPolygon(graphics, [
+                x, tipY,
+                rightX, baseY,
+                x, centerY
+            ]);
+
+            if (height > 43) {
+                graphics.fillStyle(0xd9d7c7, 0.9);
+                this.fillPolygon(graphics, [
+                    x - width * 0.31, tipY + height * 0.24,
+                    x, tipY,
+                    x + width * 0.2, tipY + height * 0.27,
+                    x, tipY + height * 0.19
+                ]);
+            }
+        }
+    }
+
+    private drawMountainShoulder(
+        graphics: Phaser.GameObjects.Graphics,
+        tile: MapTile
+    ) {
+        if (this.artRandom.next() > 0.62) {
+            return;
+        }
+
+        const x = tile.x + this.artRandom.range(-7, 7);
+        const y = tile.y + this.artRandom.range(-4, 5);
+        const width = this.artRandom.range(13, 21);
+        const height = this.artRandom.range(7, 13);
+        const ridgeX = x + this.artRandom.range(-width * 0.25, width * 0.25);
+        const ridgeY = y - height;
+        const points = [
+            x - width, y + height * 0.7,
+            x - width * 0.62, ridgeY + height * 0.18,
+            ridgeX, ridgeY,
+            x + width * 0.88, y + height * 0.45,
+            x + width * 0.55, y + height,
+            x - width * 0.42, y + height * 0.9
+        ];
+
+        graphics.fillStyle(0x303a37, 0.38);
+        this.fillPolygon(graphics, this.offsetPoints(points, 3, 4));
+        graphics.fillStyle(0x777d76, 0.82);
+        this.fillPolygon(graphics, points);
+        graphics.fillStyle(0xa6a697, 0.72);
+        this.fillPolygon(graphics, [
+            points[0], points[1],
+            points[2], points[3],
+            points[4], points[5],
+            x, y + height * 0.45
+        ]);
+        graphics.fillStyle(0x535e59, 0.72);
+        this.fillPolygon(graphics, [
+            points[4], points[5],
+            points[6], points[7],
+            points[8], points[9],
+            x, y + height * 0.45
+        ]);
+    }
+
+    private drawMountainPasses(graphics: Phaser.GameObjects.Graphics) {
+        const corridorTiles = this.tiles.filter(
+            tile => tile.mountainPassId !== null
+        );
+
+        for (const tile of corridorTiles) {
+            if (!tile.isMountainPass) {
+                continue;
+            }
+
+            graphics.fillStyle(0x797b60, 0.8);
+            this.fillPolygon(graphics, [
+                tile.x - 7, tile.y - 15,
+                tile.x + 5, tile.y - 14,
+                tile.x + 12, tile.y - 3,
+                tile.x + 8, tile.y + 13,
+                tile.x - 7, tile.y + 15,
+                tile.x - 12, tile.y + 2
+            ]);
+        }
+
+        for (const tile of corridorTiles) {
+            for (const neighbor of this.getNeighborTiles(tile)) {
+                if (
+                    neighbor.mountainPassId !== tile.mountainPassId ||
+                    this.tileKey(tile.col, tile.row) >=
+                        this.tileKey(neighbor.col, neighbor.row)
+                ) {
+                    continue;
+                }
+
+                graphics.lineStyle(10, 0x283e36, 0.82);
+                graphics.beginPath();
+                graphics.moveTo(tile.x, tile.y);
+                graphics.lineTo(neighbor.x, neighbor.y);
+                graphics.strokePath();
+
+                graphics.lineStyle(6, 0xa19165, 0.98);
+                graphics.beginPath();
+                graphics.moveTo(tile.x, tile.y);
+                graphics.lineTo(neighbor.x, neighbor.y);
+                graphics.strokePath();
+
+                graphics.lineStyle(1.1, 0xd5c48f, 0.82);
+                graphics.beginPath();
+                graphics.moveTo(tile.x, tile.y);
+                graphics.lineTo(neighbor.x, neighbor.y);
+                graphics.strokePath();
+            }
+        }
+    }
+
+    private drawForest(graphics: Phaser.GameObjects.Graphics, tile: MapTile) {
+        const forestNeighbors = this.getNeighborTiles(tile).filter(
+            neighbor => neighbor.terrain === 'Forest'
+        ).length;
+        const density = 1 + Math.floor(
+            forestNeighbors * 0.48 + tile.moisture * 1.8
+        );
+
+        for (let index = 0; index < density; index++) {
+            const x = tile.x + this.artRandom.range(-13, 13);
+            const y = tile.y + this.artRandom.range(-12, 12);
+            const size = this.artRandom.range(7, 12) +
+                (forestNeighbors > 3 ? 1 : 0);
+
+            this.drawTreeCanopy(graphics, x, y, size);
+        }
+    }
+
+    private drawTreeCanopy(
+        graphics: Phaser.GameObjects.Graphics,
+        x: number,
+        y: number,
+        size: number
+    ) {
+        const points = this.makeBlob(
+            x,
+            y,
+            size,
+            size * this.artRandom.range(0.7, 0.95),
+            8,
+            0.72,
+            1.16
+        );
+        const canopyColor = this.mixColors(
+            0x214b39,
+            0x52764a,
+            this.artRandom.next()
+        );
+
+        graphics.fillStyle(0x173328, 0.5);
+        graphics.fillEllipse(x + 2, y + 4, size * 2.05, size * 1.25);
+        graphics.fillStyle(0x183a2c, 1);
+        this.fillPolygon(graphics, this.offsetPoints(points, 1, 2));
+        graphics.fillStyle(canopyColor, 1);
+        this.fillPolygon(graphics, points);
+        graphics.fillStyle(this.shadeColor(canopyColor, 1.28), 0.7);
+        this.fillPolygon(graphics, [
+            ...points.slice(0, 2),
+            x - size * 0.08, y - size * 0.08,
+            ...points.slice(-2)
+        ]);
+        graphics.fillStyle(0xadc27a, 0.48);
+        graphics.fillEllipse(
+            x - size * 0.2,
+            y - size * 0.28,
+            size * 0.35,
+            size * 0.24
+        );
+    }
+
+    private drawGrassDetails(
+        graphics: Phaser.GameObjects.Graphics,
+        tile: MapTile
+    ) {
+        if (tile.elevation > 0.64 || this.artRandom.next() > 0.36) {
+            return;
+        }
+
+        const tufts = this.artRandom.int(1, 3);
+
+        for (let tuft = 0; tuft < tufts; tuft++) {
+            const x = tile.x + this.artRandom.range(-17, 17);
+            const y = tile.y + this.artRandom.range(-13, 13);
+            const color = this.artRandom.next() > 0.5
+                ? 0xc2b879
+                : 0xb5bd79;
+
+            graphics.lineStyle(1, color, 0.58);
+            graphics.beginPath();
+            graphics.moveTo(x, y + 3);
+            graphics.lineTo(x - 2, y - 2);
+            graphics.moveTo(x, y + 3);
+            graphics.lineTo(x + 1, y - 3);
+            graphics.moveTo(x, y + 3);
+            graphics.lineTo(x + 3, y - 1);
+            graphics.strokePath();
+        }
+    }
+
+    private drawWaterDetails(
+        graphics: Phaser.GameObjects.Graphics,
+        tile: MapTile
+    ) {
+        const marks = this.artRandom.int(1, 3);
+
+        for (let index = 0; index < marks; index++) {
+            const x = tile.x + this.artRandom.range(-14, 14);
+            const y = tile.y + this.artRandom.range(-12, 12);
+            const length = this.artRandom.range(4, 10);
+            const color = index % 2 === 0 ? 0x91c2b5 : 0x356f83;
+
+            graphics.lineStyle(this.artRandom.range(0.7, 1.2), color, 0.38);
+            graphics.beginPath();
+            graphics.moveTo(x - length / 2, y);
+            graphics.lineTo(x + length / 2, y - this.artRandom.range(-1, 1));
+            graphics.strokePath();
+        }
+    }
+
+    private drawShorelines(graphics: Phaser.GameObjects.Graphics) {
+        for (const tile of this.tiles) {
+            if (tile.terrain !== 'Water') {
+                continue;
+            }
+
+            for (const neighbor of this.getNeighborTiles(tile)) {
+                if (neighbor.terrain === 'Water') {
+                    continue;
+                }
+
+                const angle = Math.atan2(
+                    neighbor.y - tile.y,
+                    neighbor.x - tile.x
+                );
+                const firstAngle = angle - Math.PI / 6;
+                const secondAngle = angle + Math.PI / 6;
+                const radius = this.hexSize * 0.96;
+
+                graphics.lineStyle(
+                    1.35,
+                    tile.waterDepth > 0.58 ? 0x91c4b1 : 0xb0caa2,
+                    0.56
+                );
+                graphics.beginPath();
+                graphics.moveTo(
+                    tile.x + Math.cos(firstAngle) * radius,
+                    tile.y + Math.sin(firstAngle) * radius
+                );
+                graphics.lineTo(
+                    tile.x + Math.cos(secondAngle) * radius,
+                    tile.y + Math.sin(secondAngle) * radius
+                );
+                graphics.strokePath();
+            }
+        }
+    }
+
+    private drawRivers(graphics: Phaser.GameObjects.Graphics) {
+        for (const tile of this.tiles) {
+            if (!tile.riverTo) {
+                continue;
+            }
+
+            const downstream = this.hexGrid.get(
+                tile.riverTo.col,
+                tile.riverTo.row
+            );
+
+            if (!downstream) {
+                continue;
+            }
+
+            const width = 1.3 + tile.riverFlow * 2.2;
+            const upstream = this.getUpstreamRiver(tile);
+            const nextDownstream = downstream.riverTo
+                ? this.hexGrid.get(
+                    downstream.riverTo.col,
+                    downstream.riverTo.row
+                )
+                : undefined;
+
+            graphics.lineStyle(width + 1.4, 0x234f5a, 0.78);
+            graphics.beginPath();
+            graphics.moveTo(tile.x, tile.y);
+            this.drawRiverSegment(
+                graphics,
+                tile,
+                downstream,
+                upstream,
+                nextDownstream
+            );
+            graphics.strokePath();
+
+            graphics.lineStyle(width, 0x55969a, 0.96);
+            graphics.beginPath();
+            graphics.moveTo(tile.x, tile.y);
+            this.drawRiverSegment(
+                graphics,
+                tile,
+                downstream,
+                upstream,
+                nextDownstream
+            );
+            graphics.strokePath();
+
+            graphics.lineStyle(0.65, 0xa2c9b8, 0.65);
+            graphics.beginPath();
+            graphics.moveTo(tile.x, tile.y);
+            this.drawRiverSegment(
+                graphics,
+                tile,
+                downstream,
+                upstream,
+                nextDownstream
+            );
+            graphics.strokePath();
+        }
+    }
+
+    private drawRiverSegment(
+        graphics: Phaser.GameObjects.Graphics,
+        start: MapTile,
+        end: MapTile,
+        upstream?: MapTile,
+        nextDownstream?: MapTile
+    ) {
+        const startHandle = upstream
+            ? 1 / 6
+            : 1 / 3;
+        const endHandle = nextDownstream
+            ? 1 / 6
+            : 1 / 3;
+        const control1X = start.x +
+            (end.x - (upstream?.x ?? start.x)) * startHandle;
+        const control1Y = start.y +
+            (end.y - (upstream?.y ?? start.y)) * startHandle;
+        const control2X = end.x -
+            ((nextDownstream?.x ?? end.x) - start.x) * endHandle;
+        const control2Y = end.y -
+            ((nextDownstream?.y ?? end.y) - start.y) * endHandle;
+
+        for (let step = 1; step <= 6; step++) {
+            const t = step / 6;
+            const inverse = 1 - t;
+            const x =
+                inverse ** 3 * start.x +
+                3 * inverse ** 2 * t * control1X +
+                3 * inverse * t ** 2 * control2X +
+                t ** 3 * end.x;
+            const y =
+                inverse ** 3 * start.y +
+                3 * inverse ** 2 * t * control1Y +
+                3 * inverse * t ** 2 * control2Y +
+                t ** 3 * end.y;
+
+            graphics.lineTo(x, y);
+        }
+    }
+
+    private getUpstreamRiver(tile: MapTile): MapTile | undefined {
+        let upstream: MapTile | undefined;
+
+        for (const neighbor of this.getNeighborTiles(tile)) {
+            if (
+                neighbor.riverTo?.col === tile.col &&
+                neighbor.riverTo.row === tile.row &&
+                (!upstream || neighbor.riverFlow > upstream.riverFlow)
+            ) {
+                upstream = neighbor;
+            }
+        }
+
+        return upstream;
+    }
+
+    private fillPolygon(
+        graphics: Phaser.GameObjects.Graphics,
+        points: number[]
+    ) {
+        if (points.length < 6) {
+            return;
+        }
+
+        graphics.beginPath();
+        graphics.moveTo(points[0], points[1]);
+
+        for (let index = 2; index < points.length; index += 2) {
+            graphics.lineTo(points[index], points[index + 1]);
+        }
+
+        graphics.closePath();
+        graphics.fillPath();
+    }
+
+    private strokeOpenPath(
+        graphics: Phaser.GameObjects.Graphics,
+        points: number[]
+    ) {
+        if (points.length < 4) {
+            return;
+        }
+
+        graphics.beginPath();
+        graphics.moveTo(points[0], points[1]);
+
+        for (let index = 2; index < points.length; index += 2) {
+            graphics.lineTo(points[index], points[index + 1]);
+        }
+
+        graphics.strokePath();
+    }
+
+    private makeBlob(
+        x: number,
+        y: number,
+        radiusX: number,
+        radiusY: number,
+        sides: number,
+        minimumScale: number,
+        maximumScale: number
+    ): number[] {
+        const points: number[] = [];
+
+        for (let index = 0; index < sides; index++) {
+            const angle = -Math.PI / 2 + index * Math.PI * 2 / sides;
+            const radiusScale = this.artRandom.range(
+                minimumScale,
+                maximumScale
+            );
+
+            points.push(
+                x + Math.cos(angle) * radiusX * radiusScale,
+                y + Math.sin(angle) * radiusY * radiusScale
+            );
+        }
+
+        return points;
+    }
+
+    private offsetPoints(
+        points: number[],
+        offsetX: number,
+        offsetY: number
+    ): number[] {
+        const shifted: number[] = [];
+
+        for (let index = 0; index < points.length; index += 2) {
+            shifted.push(points[index] + offsetX, points[index + 1] + offsetY);
+        }
+
+        return shifted;
+    }
+
+    private getPlainColor(tile: MapTile): number {
+        return tile.terrain === 'Forest'
+            ? this.mixColors(0x365a43, 0x58764d, tile.elevation)
+            : this.mixColors(0x6d8650, 0x9a9b63, tile.elevation);
+    }
+
+    private shadeColor(color: number, amount: number): number {
+        const red = this.clamp(Math.round(((color >> 16) & 255) * amount), 0, 255);
+        const green = this.clamp(Math.round(((color >> 8) & 255) * amount), 0, 255);
+        const blue = this.clamp(Math.round((color & 255) * amount), 0, 255);
+
+        return (red << 16) | (green << 8) | blue;
+    }
+
+    private mixColors(first: number, second: number, amount: number): number {
+        const t = this.clamp(amount, 0, 1);
+        const red = Math.round(
+            ((first >> 16) & 255) * (1 - t) + ((second >> 16) & 255) * t
+        );
+        const green = Math.round(
+            ((first >> 8) & 255) * (1 - t) + ((second >> 8) & 255) * t
+        );
+        const blue = Math.round(
+            (first & 255) * (1 - t) + (second & 255) * t
+        );
+
+        return (red << 16) | (green << 8) | blue;
+    }
+
+    private getNeighborTiles(tile: MapTile): readonly MapTile[] {
+        return this.hexGrid.getNeighbors(tile);
+    }
+
+    private tileKey(col: number, row: number): number {
+        return col * this.rows + row;
+    }
+
+    private findTileAt(x: number, y: number): MapTile | undefined {
+        const horizontalSpacing = this.hexSize * 1.5;
+        const verticalSpacing = Math.sqrt(3) * this.hexSize;
+        const estimatedCol = Math.round((x - this.originX) / horizontalSpacing);
+
+        for (let col = estimatedCol - 1; col <= estimatedCol + 1; col++) {
+            if (col < 0 || col >= this.columns) {
+                continue;
+            }
+
+            const columnOriginY = this.originY +
+                (col % 2) * verticalSpacing / 2;
+            const estimatedRow = Math.round(
+                (y - columnOriginY) / verticalSpacing
+            );
+
+            for (let row = estimatedRow - 1; row <= estimatedRow + 1; row++) {
+                const tile = this.hexGrid.get(col, row);
+
+                if (
+                    tile &&
+                    this.containsHex(x - tile.x, y - tile.y, this.hexSize)
+                ) {
+                    return tile;
+                }
+            }
+        }
+
+        return undefined;
+    }
+
+    private containsHex(x: number, y: number, radius: number): boolean {
+        const absoluteX = Math.abs(x);
+        const absoluteY = Math.abs(y);
+
+        return absoluteX <= radius &&
+            absoluteY <= Math.sqrt(3) * radius / 2 &&
+            Math.sqrt(3) * absoluteX + absoluteY <= Math.sqrt(3) * radius;
+    }
+
+    private selectTile(tile: MapTile) {
+        this.selectedTile = tile;
+        this.selectedSettlement = this.getSettlementAt(tile);
+        this.overlays.drawSelection(
+            tile,
+            this.hexSize,
+            this.selectedSettlement !== null
+        );
+        this.settlementRenderer.setSelection(this.selectedSettlement);
+        this.refreshHud();
+    }
+
+    private getSettlementAt(tile: MapTile): StrategicLocation | null {
+        return this.locationsByCoordinate.get(
+            this.tileKey(tile.col, tile.row)
+        ) ?? null;
+    }
+
+    private handleTileClick(tile: MapTile) {
+        if (
+            tile.col === this.army.position.col &&
+            tile.row === this.army.position.row
+        ) {
+            this.selectArmy();
+            return;
+        }
+
+        if (this.armySelected) {
+            const result = this.movementController.requestOrder(tile);
+
+            if (result.status === 'queued') {
+                this.routeStatus =
+                    `Replacement order queued for ${tile.col}, ${tile.row}.`;
+                this.drawArmyOrder();
+                this.selectTile(tile);
+                return;
+            }
+
+            if (result.status !== 'found') {
+                this.routeStatus = `Army order rejected: ${result.status}. ` +
+                    'The previous order remains active.';
+                this.selectTile(tile);
+                return;
+            }
+
+            this.drawArmyOrder();
+            this.routeStatus = this.army.movementOrder
+                ? `Army ordered to ${tile.col}, ${tile.row}.`
+                : 'Army is already at that destination.';
+            this.selectTile(tile);
+            this.advanceArmyOrder();
+            return;
+        }
+
+        if (!import.meta.env.DEV) {
+            this.selectTile(tile);
+            return;
+        }
+
+        if (!this.routeOrigin) {
+            const originCheck = findHexPath(this.hexGrid, tile, tile);
+
+            if (originCheck.status !== 'found') {
+                this.routeStatus = 'Route origin must be traversable.';
+                this.selectTile(tile);
+                return;
+            }
+
+            this.routeOrigin = tile;
+            this.overlays.clearRoutePreview();
+            this.routeStatus =
+                `Route origin: ${tile.col}, ${tile.row}. ` +
+                'Click a destination; Esc resets the origin.';
+            this.selectTile(tile);
+            return;
+        }
+
+        this.overlays.clearRoutePreview();
+        const result = findHexPath(this.hexGrid, this.routeOrigin, tile);
+
+        if (result.status === 'found') {
+            this.overlays.drawRoutePreview(result.route, this.hexSize);
+            this.routeStatus =
+                `Route: ${result.stepCount} steps, ` +
+                `cost ${result.totalMovementCost.toFixed(2)}. ` +
+                'Click another destination or press Esc.';
+        } else {
+            this.routeStatus = `No route: ${result.status}. ` +
+                'Click another destination or press Esc.';
+        }
+
+        this.selectTile(tile);
+    }
+
+    private selectArmy() {
+        this.armySelected = true;
+        this.clearRoutePreview();
+        this.routeStatus = 'Army selected.';
+        this.drawArmyMarker();
+        this.drawArmyOrder();
+        const tile = this.hexGrid.get(
+            this.army.position.col,
+            this.army.position.row
+        );
+
+        if (tile) {
+            this.selectTile(tile);
+        } else {
+            this.refreshHud();
+        }
+    }
+
+    private clearRoutePreview() {
+        this.routeOrigin = null;
+        this.overlays.clearRoutePreview();
+        this.overlays.clearHoverPath();
+    }
+
+    private cancelArmyCommand() {
+        this.movementController.cancelOrder();
+        this.armyAnimating = false;
+        this.drawArmyOrder();
+        this.drawArmyMarker();
+        this.routeStatus = 'Movement order cancelled.';
+        this.refreshHud();
+    }
+
+    private handleEscape() {
+        if (this.army.movementOrder !== null || this.armyAnimating) {
+            this.cancelArmyCommand();
+            return;
+        }
+
+        if (this.routeOrigin) {
+            this.clearRoutePreview();
+            this.routeStatus = 'Route preview cleared.';
+            this.refreshHud();
+            return;
+        }
+
+        if (this.selectedTile || this.armySelected) {
+            this.armySelected = false;
+            this.selectedTile = null;
+            this.selectedSettlement = null;
+            this.overlays.clearSelection();
+            this.settlementRenderer.setSelection(null);
+            this.drawArmyMarker();
+            this.routeStatus = 'Selection cleared.';
+            this.refreshHud();
+        }
+    }
+
+    private createArmyMarker() {
+        const centerCol = (this.columns - 1) / 2;
+        const centerRow = (this.rows - 1) / 2;
+        let start: MapTile | undefined;
+        let nearestDistance = Number.POSITIVE_INFINITY;
+
+        for (const tile of this.tiles) {
+            if (!tile.traversable || tile.movementCost === null) {
+                continue;
+            }
+
+            const distance = (tile.col - centerCol) ** 2 +
+                (tile.row - centerRow) ** 2;
+            if (distance < nearestDistance) {
+                nearestDistance = distance;
+                start = tile;
+            }
+        }
+
+        if (!start) {
+            throw new Error('Generated world has no valid army starting tile.');
+        }
+
+        this.army = createArmy('player-army-1', start, 4, this.hexGrid);
+        this.movementController = new ArmyMovementController(
+            this.army,
+            this.hexGrid
+        );
+        this.armyView = new ArmyMarkerView(
+            this,
+            this.army,
+            start.x,
+            start.y
+        );
+        this.drawArmyMarker();
+    }
+
+    private drawArmyMarker() {
+        if (!this.armyView) {
+            return;
+        }
+
+        this.armyView.update(
+            this.army,
+            this.armySelected,
+            this.armyAnimating
+        );
+    }
+
+    private drawArmyOrder() {
+        const pendingStep = this.movementController.pendingStep;
+        const order = this.army.movementOrder;
+        const coordinates = pendingStep
+            ? [
+                pendingStep.from,
+                pendingStep.destination,
+                ...(order?.remainingRoute[0]?.col ===
+                    pendingStep.destination.col &&
+                    order.remainingRoute[0]?.row ===
+                    pendingStep.destination.row
+                    ? order.remainingRoute.slice(1)
+                    : order?.remainingRoute ?? [])
+            ]
+            : order
+                ? [
+                    this.army.position,
+                    ...order.remainingRoute
+                ]
+                : [];
+        const route = coordinates
+            .map(coordinate =>
+                this.hexGrid.get(coordinate.col, coordinate.row)
+            )
+            .filter((tile): tile is MapTile => tile !== undefined);
+
+        this.overlays.drawOrder(route, this.hexSize, pendingStep !== null);
+    }
+
+    private advanceArmyOrder() {
+        if (this.armyAnimating || !this.army.movementOrder) {
+            return;
+        }
+
+        const preparation = this.movementController.prepareNextStep();
+
+        if (preparation.status === 'ready') {
+            const step = preparation.step;
+            const animationEpoch = this.animationEpoch;
+            this.armyAnimating = true;
+            this.drawArmyMarker();
+            this.drawArmyOrder();
+            this.refreshHud();
+            this.tweens.add({
+                targets: this.armyView.container,
+                x: step.tile.x,
+                y: step.tile.y,
+                duration: 260,
+                onComplete: () => {
+                    if (animationEpoch !== this.animationEpoch) {
+                        return;
+                    }
+
+                    const completion =
+                        this.movementController.completeStep(step.id);
+                    if (completion.status === 'stale') {
+                        return;
+                    }
+
+                    this.armyAnimating = false;
+                    const stepResult = completion.stepResult;
+                    const positionTile = this.hexGrid.get(
+                        this.army.position.col,
+                        this.army.position.row
+                    );
+                    if (positionTile) {
+                        this.armyView.setPosition(
+                            positionTile.x,
+                            positionTile.y
+                        );
+                    }
+
+                    if (completion.turnReplenished) {
+                        this.turn++;
+                        this.hud.showNotice(
+                            `Turn ${this.turn} begins. Movement replenished.`,
+                            'success'
+                        );
+                    }
+
+                    if (
+                        completion.replacementResult &&
+                        completion.replacementResult.status !== 'found'
+                    ) {
+                        this.routeStatus =
+                            `Replacement order rejected: ` +
+                            `${completion.replacementResult.status}.`;
+                    } else if (completion.turnReplenished) {
+                        this.routeStatus =
+                            'Turn ended; movement replenished.';
+                    } else if (stepResult?.status === 'blocked') {
+                        this.routeStatus =
+                            'Movement stopped because the next tile is blocked.';
+                    }
+
+                    this.drawArmyMarker();
+                    this.drawArmyOrder();
+                    if (this.selectedTile) {
+                        this.selectTile(this.selectedTile);
+                    } else {
+                        this.refreshHud();
+                    }
+                    this.advanceArmyOrder();
+                },
+                onStop: () => {
+                    if (animationEpoch !== this.animationEpoch) {
+                        return;
+                    }
+
+                    this.animationEpoch++;
+                    this.armyAnimating = false;
+                    this.movementController.reset();
+                    const currentTile = this.hexGrid.get(
+                        this.army.position.col,
+                        this.army.position.row
+                    );
+                    if (currentTile) {
+                        this.armyView.setPosition(
+                            currentTile.x,
+                            currentTile.y
+                        );
+                    }
+                    this.routeStatus =
+                        'Movement animation interrupted; order cancelled.';
+                    this.drawArmyMarker();
+                    this.drawArmyOrder();
+                    if (this.selectedTile) {
+                        this.selectTile(this.selectedTile);
+                    } else {
+                        this.refreshHud();
+                    }
+                }
+            });
+        } else if (preparation.status === 'insufficient-movement') {
+            this.routeStatus = 'Army has used its movement. End turn to replenish.';
+            this.drawArmyOrder();
+            if (this.selectedTile) {
+                this.selectTile(this.selectedTile);
+            } else {
+                this.refreshHud();
+            }
+        } else if (preparation.status === 'blocked') {
+            this.routeStatus = 'Movement stopped because the next tile is blocked.';
+            this.drawArmyOrder();
+            if (this.selectedTile) {
+                this.selectTile(this.selectedTile);
+            } else {
+                this.refreshHud();
+            }
+        } else {
+            this.drawArmyOrder();
+            this.refreshHud();
+        }
+    }
+
+    private handleEndTurn() {
+        const result = this.movementController.endTurn();
+        if (result === 'already-queued') {
+            return;
+        }
+
+        if (result === 'replenished') {
+            this.turn++;
+            this.routeStatus = 'Turn ended; movement replenished.';
+            this.hud.showNotice(
+                `Turn ${this.turn} begins. Movement replenished.`,
+                'success'
+            );
+        } else {
+            this.routeStatus =
+                'Turn transition queued until this hex movement completes.';
+            this.hud.showNotice(
+                'Turn transition queued until the current march completes.',
+                'info'
+            );
+        }
+
+        if (this.selectedTile) {
+            this.selectTile(this.selectedTile);
+        } else {
+            this.refreshHud();
+        }
+        this.advanceArmyOrder();
+    }
+
+    private handleEndTurnKeyDown() {
+        if (this.endTurnKeyHeld) {
+            return;
+        }
+
+        this.endTurnKeyHeld = true;
+        this.handleEndTurn();
+    }
+
+    private handleEndTurnKeyUp() {
+        this.endTurnKeyHeld = false;
+    }
+
+    private createHud() {
+        this.hud = new Hud(this, {
+            onEndTurn: () => this.handleEndTurn(),
+            onCancelOrder: () => this.cancelArmyCommand(),
+            onCenterArmy: () => this.centerOnArmy()
+        });
+        this.refreshHud();
+    }
+
+    private createUiCamera() {
+        this.uiCamera = this.cameras.add(
+            0,
+            0,
+            UI_LAYOUT.width,
+            UI_LAYOUT.height
+        );
+        this.uiCamera.setName('ui');
+        this.uiCamera.setScroll(0, 0);
+        this.uiCamera.setZoom(1);
+        this.uiCamera.ignore(this.mapRenderables);
+        this.cameras.main.ignore(this.hud.getRenderables());
+    }
+
+    private centerOnArmy() {
+        const tile = this.hexGrid.get(
+            this.army.position.col,
+            this.army.position.row
+        );
+
+        if (!tile) {
+            return;
+        }
+
+        this.cameras.main.pan(
+            tile.x,
+            tile.y,
+            320,
+            'Sine.easeInOut'
+        );
+    }
+
+    private refreshHud() {
+        if (!this.hud || !this.army) {
+            return;
+        }
+
+        this.hud.update(this.buildHudState());
+    }
+
+    private buildHudState(): HudState {
+        const armyTile = this.hexGrid.get(
+            this.army.position.col,
+            this.army.position.row
+        ) ?? null;
+        const settlementTile = this.selectedSettlement
+            ? this.hexGrid.get(
+                this.selectedSettlement.col,
+                this.selectedSettlement.row
+            ) ?? null
+            : null;
+        const pendingStep = this.movementController.pendingStep;
+        const order = this.army.movementOrder;
+        const firstOrderCoordinate = pendingStep
+            ? pendingStep.destination
+            : order?.remainingRoute[0] ?? null;
+        const nextStepTile = firstOrderCoordinate
+            ? this.hexGrid.get(
+                firstOrderCoordinate.col,
+                firstOrderCoordinate.row
+            )
+            : undefined;
+        const remainingRouteCost = order
+            ? order.remainingRoute.reduce((total, coordinate) => {
+                const tile = this.hexGrid.get(coordinate.col, coordinate.row);
+
+                return total + (tile?.movementCost ?? 0);
+            }, 0)
+            : null;
+
+        return {
+            world: this.buildWorldSummary(),
+            tile: this.selectedTile,
+            settlement: this.selectedSettlement,
+            settlementContext: settlementTile
+                ? this.getSettlementContext(settlementTile)
+                : null,
+            army: this.army,
+            armyTile,
+            armySelected: this.armySelected,
+            armyAnimating: this.armyAnimating,
+            armyNextStepCost: nextStepTile?.movementCost ?? null,
+            armyRemainingRouteCost: remainingRouteCost,
+            routeStatus: this.routeStatus
+        };
+    }
+
+    private buildWorldSummary(): HudWorldSummary {
+        const settlementsByRegion: Record<Region, number> = {
+            'Western homeland': 0,
+            'Neutral frontier': 0,
+            'Eastern homeland': 0
+        };
+        const settlementsByType: Record<SettlementType, number> = {
+            Hamlet: 0,
+            Village: 0,
+            Town: 0
+        };
+
+        for (const location of this.locationsByCoordinate.values()) {
+            const tile = this.hexGrid.get(location.col, location.row);
+
+            if (tile) {
+                settlementsByRegion[tile.region]++;
+            }
+
+            settlementsByType[location.settlementType]++;
+        }
+
+        return {
+            turn: this.turn,
+            settlementCount: this.locationsByCoordinate.size,
+            armyCount: 1,
+            settlementsByRegion,
+            settlementsByType
+        };
+    }
+
+    private getSettlementContext(tile: MapTile): HudSettlementContext {
+        const neighbors = this.getNeighborTiles(tile);
+
+        return {
+            riverAccess:
+                tile.riverFlow > 0 ||
+                tile.riverTo !== null ||
+                neighbors.some(neighbor =>
+                    neighbor.riverFlow > 0 ||
+                    (neighbor.riverTo?.col === tile.col &&
+                        neighbor.riverTo.row === tile.row)
+                ),
+            passAccess:
+                tile.mountainPassId !== null ||
+                neighbors.some(neighbor => neighbor.mountainPassId !== null),
+            approaches: neighbors.filter(
+                neighbor =>
+                    neighbor.traversable &&
+                    neighbor.movementCost !== null
+            ).length
+        };
+    }
+
+    private configureCamera(worldWidth: number, worldHeight: number) {
+        const camera = this.cameras.main;
+        camera.setViewport(
+            MAP_VIEWPORT.x,
+            MAP_VIEWPORT.y,
+            MAP_VIEWPORT.width,
+            MAP_VIEWPORT.height
+        );
+        const minimumZoom = 0.36;
+        const fitZoom = Math.min(
+            camera.width / worldWidth,
+            camera.height / worldHeight
+        ) * 0.94;
+        const boundsWidth = Math.max(
+            worldWidth,
+            Math.ceil(camera.width / minimumZoom)
+        );
+        const boundsHeight = Math.max(
+            worldHeight,
+            Math.ceil(camera.height / minimumZoom)
+        );
+
+        camera.setZoom(Phaser.Math.Clamp(fitZoom, minimumZoom, 2.2));
+        camera.setBounds(
+            (worldWidth - boundsWidth) / 2,
+            (worldHeight - boundsHeight) / 2,
+            boundsWidth,
+            boundsHeight
+        );
+        camera.centerOn(worldWidth / 2, worldHeight / 2);
+        this.updateArmyMarkerScale();
+    }
+
+    private updateArmyMarkerScale() {
+        if (!this.armyView) {
+            return;
+        }
+
+        const scale = Phaser.Math.Clamp(
+            1 / this.cameras.main.zoom,
+            0.85,
+            2.2
+        );
+        this.armyView.container.setScale(scale);
+    }
+
+    private handlePointerDown(pointer: Phaser.Input.Pointer) {
+        if (
+            pointer.button !== 0 ||
+            this.hud.isPointerOverUi(pointer.x, pointer.y)
+        ) {
+            this.dragging = false;
+            return;
+        }
+
+        this.dragging = true;
+        this.dragMoved = false;
+        this.dragX = pointer.x;
+        this.dragY = pointer.y;
+    }
+
+    private handlePointerMove(pointer: Phaser.Input.Pointer) {
+        if (this.dragging && pointer.isDown) {
+            const deltaX = pointer.x - this.dragX;
+            const deltaY = pointer.y - this.dragY;
+
+            if (Math.abs(deltaX) > 2 || Math.abs(deltaY) > 2) {
+                this.dragMoved = true;
+            }
+
+            const camera = this.cameras.main;
+
+            camera.scrollX -= deltaX / camera.zoom;
+            camera.scrollY -= deltaY / camera.zoom;
+
+            this.dragX = pointer.x;
+            this.dragY = pointer.y;
+            this.clearHover();
+            return;
+        }
+
+        if (pointer.isDown) {
+            return;
+        }
+
+        this.updateHover(pointer);
+    }
+
+    private updateHover(pointer: Phaser.Input.Pointer) {
+        if (this.hud.isPointerOverUi(pointer.x, pointer.y)) {
+            this.clearHover();
+            return;
+        }
+
+        const worldPoint = this.cameras.main.getWorldPoint(
+            pointer.x,
+            pointer.y
+        );
+
+        if (this.isPointOnArmyMarker(worldPoint.x, worldPoint.y)) {
+            this.clearHover();
+            const armyTile = this.hexGrid.get(
+                this.army.position.col,
+                this.army.position.row
+            );
+
+            if (armyTile) {
+                this.overlays.drawHoverTile(armyTile, this.hexSize);
+            }
+
+            const status = this.armyAnimating
+                ? 'Moving'
+                : this.army.movementOrder ? 'Ordered' : 'Holding';
+            this.hud.showTooltip(
+                'Army I',
+                `${this.army.remainingMovement.toFixed(1)} / ` +
+                `${this.army.movementAllowance.toFixed(1)} MP · ${status}`,
+                pointer.x,
+                pointer.y
+            );
+            return;
+        }
+
+        const tile = this.findTileAt(worldPoint.x, worldPoint.y);
+
+        if (!tile) {
+            this.clearHover();
+            return;
+        }
+
+        const tileChanged = !this.hoveredTile ||
+            this.hoveredTile.col !== tile.col ||
+            this.hoveredTile.row !== tile.row;
+
+        if (tileChanged) {
+            this.hoveredTile = tile;
+            this.hoveredSettlement = this.getSettlementAt(tile);
+            this.settlementRenderer.setHovered(this.hoveredSettlement);
+            this.overlays.drawHoverTile(tile, this.hexSize);
+            this.updateHoverPath(tile);
+        }
+
+        const settlement = this.hoveredSettlement;
+        const title = settlement
+            ? `${settlement.settlementType} · ${tile.terrain}`
+            : tile.terrain;
+        const detailParts = [
+            `${tile.region} · ${formatCoordinates(tile.col, tile.row)}`,
+            `Movement ${formatMovement(tile.movementCost)} · ` +
+            `Defence ${formatDefence(tile.defenceModifier)}`
+        ];
+
+        if (settlement) {
+            detailParts.push(
+                `${SETTLEMENT_META[settlement.settlementType].description}.`
+            );
+        } else if (!tile.traversable) {
+            detailParts.push('Impassable to armies.');
+        }
+
+        this.hud.showTooltip(
+            title,
+            detailParts.join('\n'),
+            pointer.x,
+            pointer.y
+        );
+    }
+
+    private updateHoverPath(tile: MapTile) {
+        if (
+            !this.armySelected ||
+            this.armyAnimating ||
+            (tile.col === this.army.position.col &&
+                tile.row === this.army.position.row)
+        ) {
+            this.overlays.clearHoverPath();
+            return;
+        }
+
+        const result = findHexPath(this.hexGrid, this.army.position, tile);
+
+        if (result.status !== 'found') {
+            this.overlays.clearHoverPath();
+            return;
+        }
+
+        const tolerance = Number.EPSILON * 8;
+        const affordable = result.totalMovementCost <=
+            this.army.remainingMovement + tolerance;
+
+        this.overlays.drawHoverPath(result.route, this.hexSize, affordable);
+    }
+
+    private clearHover() {
+        this.hoveredTile = null;
+        this.hoveredSettlement = null;
+        this.overlays.clearHoverTile();
+        this.overlays.clearHoverPath();
+        this.settlementRenderer.setHovered(null);
+        this.hud.hideTooltip();
+    }
+
+    private handlePointerUp(pointer: Phaser.Input.Pointer) {
+        if (!this.dragging) {
+            return;
+        }
+
+        this.dragging = false;
+
+        if (
+            this.dragMoved ||
+            this.hud.isPointerOverUi(pointer.x, pointer.y)
+        ) {
+            return;
+        }
+
+        const worldPoint = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
+        if (this.isPointOnArmyMarker(worldPoint.x, worldPoint.y)) {
+            this.selectArmy();
+            return;
+        }
+
+        const tile = this.findTileAt(worldPoint.x, worldPoint.y);
+
+        if (tile) {
+            this.handleTileClick(tile);
+        }
+    }
+
+    private handlePointerUpOutside() {
+        this.dragging = false;
+    }
+
+    private isPointOnArmyMarker(x: number, y: number): boolean {
+        if (!this.armyView) {
+            return false;
+        }
+
+        const dx = x - this.armyView.container.x;
+        const dy = y - this.armyView.container.y;
+        const radius = 21 * this.armyView.container.scaleX;
+
+        return dx * dx + dy * dy <= radius * radius;
+    }
+
+    private handleWheel(
+        pointer: Phaser.Input.Pointer,
+        _objects: Phaser.GameObjects.GameObject[],
+        _deltaX: number,
+        deltaY: number
+    ) {
+        if (this.hud.isPointerOverUi(pointer.x, pointer.y)) {
+            return;
+        }
+
+        const camera = this.cameras.main;
+        const localX = pointer.x - camera.x;
+        const localY = pointer.y - camera.y;
+        const halfWidth = camera.width / 2;
+        const halfHeight = camera.height / 2;
+        const worldX = camera.scrollX + halfWidth +
+            (localX - halfWidth) / camera.zoom;
+        const worldY = camera.scrollY + halfHeight +
+            (localY - halfHeight) / camera.zoom;
+        const zoom = Phaser.Math.Clamp(
+            camera.zoom - deltaY * 0.001,
+            0.36,
+            2.2
+        );
+
+        camera.setZoom(zoom);
+        camera.scrollX = worldX - halfWidth - (localX - halfWidth) / zoom;
+        camera.scrollY = worldY - halfHeight - (localY - halfHeight) / zoom;
+        this.updateArmyMarkerScale();
+    }
+
+    private handleShutdown() {
+        this.animationEpoch++;
+        this.armyAnimating = false;
+        this.armySelected = false;
+        this.routeOrigin = null;
+        this.selectedTile = null;
+        this.selectedSettlement = null;
+        this.hoveredTile = null;
+        this.hoveredSettlement = null;
+        this.dragging = false;
+        this.dragMoved = false;
+        this.endTurnKeyHeld = false;
+        if (this.movementController) {
+            this.movementController.reset();
+        }
+
+        this.hud?.destroy();
+        this.overlays?.destroy();
+        this.settlementRenderer?.destroy();
+        this.armyView?.destroy();
+        if (this.uiCamera) {
+            this.cameras.remove(this.uiCamera);
+        }
+
+        this.input.off('pointerdown', this.handlePointerDown, this);
+        this.input.off('pointerup', this.handlePointerUp, this);
+        this.input.off('pointerupoutside', this.handlePointerUpOutside, this);
+        this.input.off('pointermove', this.handlePointerMove, this);
+        this.input.off('wheel', this.handleWheel, this);
+        this.input.keyboard?.off('keydown-ESC', this.handleEscape, this);
+        this.input.keyboard?.off('keydown-T', this.handleEndTurnKeyDown, this);
+        this.input.keyboard?.off('keyup-T', this.handleEndTurnKeyUp, this);
+    }
+
+    private clamp(value: number, min: number, max: number): number {
+        return Math.max(min, Math.min(max, value));
+    }
+}
