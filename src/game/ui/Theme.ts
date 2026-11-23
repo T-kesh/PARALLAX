@@ -29,6 +29,19 @@ export const MAP_VIEWPORT = {
     height: UI_LAYOUT.bottomBarY - UI_LAYOUT.topBarHeight
 } as const;
 
+/**
+ * Compact navigation rail pinned inside the top-right corner of the map.
+ * `Hud.isPointerOverUi` blocks the whole rail so its gutter cannot pan the map.
+ */
+export const MAP_CONTROLS_LAYOUT = {
+    x: MAP_VIEWPORT.x + MAP_VIEWPORT.width - 42,
+    y: MAP_VIEWPORT.y + 12,
+    size: 30,
+    gap: 6,
+    width: 30,
+    height: 102
+} as const;
+
 export const DEPTH = {
     terrain: 0,
     hoverTile: 6.5,

@@ -183,10 +183,15 @@ export class MapOverlays {
         this.orderGraphics.clear();
     }
 
+    /**
+     * Hover preview: dashed brass for this turn's reach, terracotta for the
+     * remainder, with a dark underlay so it reads over forest and mountain.
+     * A small ring marks where the army will stop this turn.
+     */
     drawHoverPath(
         route: readonly OverlayTile[],
         radius: number,
-        affordable: boolean
+        affordableSteps: number
     ): void {
         this.hoverPathGraphics.clear();
 
@@ -194,27 +199,66 @@ export class MapOverlays {
             return;
         }
 
-        const color = affordable ? COLORS.verdigris : COLORS.terracotta;
+        const totalSteps = route.length - 1;
+        const reachableSteps = Phaser.Math.Clamp(
+            Math.floor(affordableSteps),
+            0,
+            totalSteps
+        );
+        const previewColor = COLORS.brassBright;
+        const blockedColor = COLORS.terracotta;
 
-        this.drawDashedPath(
+        this.strokePath(
             this.hoverPathGraphics,
             route,
-            color,
-            2.6,
-            4.5,
-            4,
-            0.85
+            7,
+            COLORS.ink,
+            0.34
         );
-        this.drawPathDots(
-            this.hoverPathGraphics,
-            route,
-            color,
-            2.1
-        );
+
+        for (let index = 1; index < route.length; index++) {
+            this.drawDashedSegment(
+                this.hoverPathGraphics,
+                route[index - 1],
+                route[index],
+                index <= reachableSteps ? previewColor : blockedColor,
+                3.2,
+                7,
+                4.5,
+                0.96
+            );
+        }
+
+        for (let index = 0; index < route.length; index++) {
+            const color = index <= reachableSteps ? previewColor : blockedColor;
+
+            this.hoverPathGraphics.fillStyle(COLORS.ink, 0.92);
+            this.hoverPathGraphics.fillCircle(
+                route[index].x,
+                route[index].y,
+                3.4
+            );
+            this.hoverPathGraphics.fillStyle(color, 0.98);
+            this.hoverPathGraphics.fillCircle(
+                route[index].x,
+                route[index].y,
+                2.2
+            );
+        }
+
+        if (reachableSteps > 0 && reachableSteps < totalSteps) {
+            const stop = route[reachableSteps];
+
+            this.hoverPathGraphics.lineStyle(1.4, COLORS.parchment, 0.85);
+            this.hoverPathGraphics.strokeCircle(stop.x, stop.y, radius * 0.2);
+            this.hoverPathGraphics.fillStyle(previewColor, 0.95);
+            this.hoverPathGraphics.fillCircle(stop.x, stop.y, 2);
+        }
+
         this.drawDestination(
             this.hoverPathGraphics,
             route[route.length - 1],
-            color,
+            reachableSteps === totalSteps ? previewColor : blockedColor,
             radius
         );
     }

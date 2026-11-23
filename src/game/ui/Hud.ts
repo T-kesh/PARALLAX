@@ -1,17 +1,25 @@
 import type * as Phaser from 'phaser';
 import { CommandBar } from './CommandBar.ts';
 import { Inspector } from './Inspector.ts';
+import { MapControls } from './MapControls.ts';
 import { Notice, type NoticeTone } from './Notice.ts';
 import { Tooltip } from './Tooltip.ts';
 import { TopBar } from './TopBar.ts';
 import { MAP_VIEWPORT } from './Theme.ts';
-import type { HudCallbacks, HudState } from './HudTypes.ts';
+import type {
+    HudCallbacks,
+    HudState,
+    TooltipRoutePreview
+} from './HudTypes.ts';
 
 export type {
     HudCallbacks,
+    HudRoutePreview,
     HudSettlementContext,
     HudState,
-    HudWorldSummary
+    HudWorldSummary,
+    TooltipRoutePreview,
+    TooltipRouteTone
 } from './HudTypes.ts';
 
 /**
@@ -24,11 +32,13 @@ export class Hud {
     private readonly commandBar: CommandBar;
     private readonly tooltip: Tooltip;
     private readonly notice: Notice;
+    private readonly mapControls: MapControls;
 
     constructor(scene: Phaser.Scene, callbacks: HudCallbacks) {
         this.topBar = new TopBar(scene);
         this.inspector = new Inspector(scene);
         this.commandBar = new CommandBar(scene, callbacks);
+        this.mapControls = new MapControls(scene, callbacks);
         this.tooltip = new Tooltip(scene);
         this.notice = new Notice(scene);
     }
@@ -42,14 +52,20 @@ export class Hud {
         this.commandBar.update({
             army: state.army,
             armyTile: state.armyTile,
-            armySelected: state.armySelected,
-            armyAnimating: state.armyAnimating
+            armyAnimating: state.armyAnimating,
+            armyNextStepCost: state.armyNextStepCost
         });
         this.inspector.render(state);
     }
 
-    showTooltip(title: string, detail: string, x: number, y: number): void {
-        this.tooltip.show(title, detail, x, y);
+    showTooltip(
+        title: string,
+        detail: string,
+        x: number,
+        y: number,
+        route?: TooltipRoutePreview
+    ): void {
+        this.tooltip.show(title, detail, x, y, route);
     }
 
     hideTooltip(): void {
@@ -68,6 +84,10 @@ export class Hud {
      * and must never fall through to world picking or zoom.
      */
     isPointerOverUi(x: number, y: number): boolean {
+        if (this.mapControls.contains(x, y)) {
+            return true;
+        }
+
         return x < MAP_VIEWPORT.x ||
             x > MAP_VIEWPORT.x + MAP_VIEWPORT.width ||
             y < MAP_VIEWPORT.y ||
@@ -78,6 +98,7 @@ export class Hud {
         this.topBar.destroy();
         this.inspector.destroy();
         this.commandBar.destroy();
+        this.mapControls.destroy();
         this.tooltip.destroy();
         this.notice.destroy();
     }
@@ -87,6 +108,7 @@ export class Hud {
             ...this.topBar.getRenderables(),
             ...this.inspector.getRenderables(),
             ...this.commandBar.getRenderables(),
+            ...this.mapControls.getRenderables(),
             ...this.tooltip.getRenderables(),
             ...this.notice.getRenderables()
         ];

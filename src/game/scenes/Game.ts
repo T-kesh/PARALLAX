@@ -22,9 +22,11 @@ import { ArmyMarkerView } from '../presentation/ArmyMarkerView.ts';
 import { MapOverlays } from '../presentation/MapOverlays.ts';
 import {
     Hud,
+    type HudRoutePreview,
     type HudSettlementContext,
     type HudState,
-    type HudWorldSummary
+    type HudWorldSummary,
+    type TooltipRoutePreview
 } from '../ui/Hud.ts';
 import {
     MAP_VIEWPORT,
@@ -48,6 +50,8 @@ export class Game extends Scene {
     private readonly originY = 80;
     private readonly worldSeed = 'parallax-alpha-002';
     private readonly terrainTextureKey = `parallax-terrain-v2-${this.worldSeed}`;
+    private readonly minZoom = 0.36;
+    private readonly maxZoom = 2.2;
 
     private readonly tiles: MapTile[] = [];
     private readonly locationsByCoordinate = new Map<number, StrategicLocation>();
@@ -72,6 +76,9 @@ export class Game extends Scene {
     private animationEpoch = 0;
     private endTurnKeyHeld = false;
     private turn = 1;
+    private hoverRoutePreview: HudRoutePreview | null = null;
+    private homeView: { zoom: number; scrollX: number; scrollY: number } | null =
+        null;
 
     private dragging = false;
     private dragMoved = false;
@@ -94,6 +101,8 @@ export class Game extends Scene {
         this.selectedSettlement = null;
         this.hoveredTile = null;
         this.hoveredSettlement = null;
+        this.hoverRoutePreview = null;
+        this.homeView = null;
         this.routeStatus = 'Select a tile, settlement or army banner.';
         this.turn = 1;
         this.dragging = false;
@@ -1200,6 +1209,7 @@ export class Game extends Scene {
 
     private clearRoutePreview() {
         this.routeOrigin = null;
+        this.hoverRoutePreview = null;
         this.overlays.clearRoutePreview();
         this.overlays.clearHoverPath();
     }
@@ -1230,6 +1240,7 @@ export class Game extends Scene {
             this.armySelected = false;
             this.selectedTile = null;
             this.selectedSettlement = null;
+            this.clearHover();
             this.overlays.clearSelection();
             this.settlementRenderer.setSelection(null);
             this.drawArmyMarker();
@@ -1330,6 +1341,7 @@ export class Game extends Scene {
             this.drawArmyMarker();
             this.drawArmyOrder();
             this.refreshHud();
+            this.refreshHoverFeedback();
             this.tweens.add({
                 targets: this.armyView.container,
                 x: step.tile.x,
@@ -1390,6 +1402,9 @@ export class Game extends Scene {
                         this.refreshHud();
                     }
                     this.advanceArmyOrder();
+                    if (!this.armyAnimating) {
+                        this.refreshHoverFeedback();
+                    }
                 },
                 onStop: () => {
                     if (animationEpoch !== this.animationEpoch) {
@@ -1470,6 +1485,9 @@ export class Game extends Scene {
             this.refreshHud();
         }
         this.advanceArmyOrder();
+        if (!this.armyAnimating) {
+            this.refreshHoverFeedback();
+        }
     }
 
     private handleEndTurnKeyDown() {
@@ -1489,7 +1507,10 @@ export class Game extends Scene {
         this.hud = new Hud(this, {
             onEndTurn: () => this.handleEndTurn(),
             onCancelOrder: () => this.cancelArmyCommand(),
-            onCenterArmy: () => this.centerOnArmy()
+            onCenterArmy: () => this.centerOnArmy(),
+            onZoomIn: () => this.zoomBy(1.25),
+            onZoomOut: () => this.zoomBy(0.8),
+            onResetView: () => this.resetView()
         });
         this.refreshHud();
     }
@@ -1524,6 +1545,38 @@ export class Game extends Scene {
             320,
             'Sine.easeInOut'
         );
+    }
+
+    private zoomBy(factor: number) {
+        this.setCameraZoom(this.cameras.main.zoom * factor);
+    }
+
+    private setCameraZoom(zoom: number) {
+        const camera = this.cameras.main;
+        const centerX = camera.midPoint.x;
+        const centerY = camera.midPoint.y;
+
+        camera.panEffect.reset();
+        camera.zoomEffect.reset();
+        camera.setZoom(
+            Phaser.Math.Clamp(zoom, this.minZoom, this.maxZoom)
+        );
+        camera.centerOn(centerX, centerY);
+        this.updateArmyMarkerScale();
+    }
+
+    private resetView() {
+        if (!this.homeView) {
+            return;
+        }
+
+        const camera = this.cameras.main;
+
+        camera.panEffect.reset();
+        camera.zoomEffect.reset();
+        camera.setZoom(this.homeView.zoom);
+        camera.setScroll(this.homeView.scrollX, this.homeView.scrollY);
+        this.updateArmyMarkerScale();
     }
 
     private refreshHud() {
@@ -1643,21 +1696,20 @@ export class Game extends Scene {
             MAP_VIEWPORT.width,
             MAP_VIEWPORT.height
         );
-        const minimumZoom = 0.36;
         const fitZoom = Math.min(
             camera.width / worldWidth,
             camera.height / worldHeight
         ) * 0.94;
         const boundsWidth = Math.max(
             worldWidth,
-            Math.ceil(camera.width / minimumZoom)
+            Math.ceil(camera.width / this.minZoom)
         );
         const boundsHeight = Math.max(
             worldHeight,
-            Math.ceil(camera.height / minimumZoom)
+            Math.ceil(camera.height / this.minZoom)
         );
 
-        camera.setZoom(Phaser.Math.Clamp(fitZoom, minimumZoom, 2.2));
+        camera.setZoom(Phaser.Math.Clamp(fitZoom, this.minZoom, this.maxZoom));
         camera.setBounds(
             (worldWidth - boundsWidth) / 2,
             (worldHeight - boundsHeight) / 2,
@@ -1665,6 +1717,11 @@ export class Game extends Scene {
             boundsHeight
         );
         camera.centerOn(worldWidth / 2, worldHeight / 2);
+        this.homeView = {
+            zoom: camera.zoom,
+            scrollX: camera.scrollX,
+            scrollY: camera.scrollY
+        };
         this.updateArmyMarkerScale();
     }
 
@@ -1720,6 +1777,18 @@ export class Game extends Scene {
             return;
         }
 
+        this.updateHover(pointer);
+    }
+
+    private refreshHoverFeedback() {
+        const pointer = this.input.activePointer;
+
+        if (!pointer || this.hud.isPointerOverUi(pointer.x, pointer.y)) {
+            return;
+        }
+
+        this.hoveredTile = null;
+        this.hoveredSettlement = null;
         this.updateHover(pointer);
     }
 
@@ -1799,7 +1868,8 @@ export class Game extends Scene {
             title,
             detailParts.join('\n'),
             pointer.x,
-            pointer.y
+            pointer.y,
+            this.tooltipRoute(this.hoverRoutePreview)
         );
     }
 
@@ -1810,6 +1880,7 @@ export class Game extends Scene {
             (tile.col === this.army.position.col &&
                 tile.row === this.army.position.row)
         ) {
+            this.hoverRoutePreview = null;
             this.overlays.clearHoverPath();
             return;
         }
@@ -1817,20 +1888,90 @@ export class Game extends Scene {
         const result = findHexPath(this.hexGrid, this.army.position, tile);
 
         if (result.status !== 'found') {
+            this.hoverRoutePreview = { status: 'unreachable' };
             this.overlays.clearHoverPath();
             return;
         }
 
         const tolerance = Number.EPSILON * 8;
-        const affordable = result.totalMovementCost <=
-            this.army.remainingMovement + tolerance;
+        let affordableSteps = 0;
+        let spent = 0;
 
-        this.overlays.drawHoverPath(result.route, this.hexSize, affordable);
+        for (let index = 1; index < result.route.length; index++) {
+            const cost = result.route[index].movementCost;
+
+            if (
+                cost === null ||
+                spent + cost > this.army.remainingMovement + tolerance
+            ) {
+                break;
+            }
+
+            spent += cost;
+            affordableSteps++;
+        }
+
+        this.hoverRoutePreview = {
+            status: 'available',
+            steps: result.stepCount,
+            totalCost: result.totalMovementCost,
+            affordableSteps,
+            complete: affordableSteps === result.stepCount
+        };
+        this.overlays.drawHoverPath(
+            result.route,
+            this.hexSize,
+            affordableSteps
+        );
+    }
+
+    private tooltipRoute(
+        preview: HudRoutePreview | null
+    ): TooltipRoutePreview | undefined {
+        if (!preview) {
+            return undefined;
+        }
+
+        if (preview.status === 'unreachable') {
+            return {
+                headline: 'No path from Army I',
+                status: 'UNREACHABLE',
+                tone: 'unreachable'
+            };
+        }
+
+        const stepLabel = preview.steps === 1 ? 'STEP' : 'STEPS';
+        const headline = `${preview.steps} ${stepLabel} · ` +
+            `${preview.totalCost.toFixed(2)} MP`;
+
+        if (preview.complete) {
+            return {
+                headline,
+                status: 'COMPLETES THIS TURN',
+                tone: 'complete'
+            };
+        }
+
+        if (preview.affordableSteps > 0) {
+            return {
+                headline,
+                status: 'PARTIALLY AFFORDABLE · ' +
+                    `${preview.affordableSteps} OF ${preview.steps} STEPS`,
+                tone: 'partial'
+            };
+        }
+
+        return {
+            headline,
+            status: 'NO STEP AFFORDABLE THIS TURN',
+            tone: 'blocked'
+        };
     }
 
     private clearHover() {
         this.hoveredTile = null;
         this.hoveredSettlement = null;
+        this.hoverRoutePreview = null;
         this.overlays.clearHoverTile();
         this.overlays.clearHoverPath();
         this.settlementRenderer.setHovered(null);
@@ -1901,10 +2042,11 @@ export class Game extends Scene {
             (localY - halfHeight) / camera.zoom;
         const zoom = Phaser.Math.Clamp(
             camera.zoom - deltaY * 0.001,
-            0.36,
-            2.2
+            this.minZoom,
+            this.maxZoom
         );
 
+        camera.panEffect.reset();
         camera.setZoom(zoom);
         camera.scrollX = worldX - halfWidth - (localX - halfWidth) / zoom;
         camera.scrollY = worldY - halfHeight - (localY - halfHeight) / zoom;
@@ -1920,6 +2062,8 @@ export class Game extends Scene {
         this.selectedSettlement = null;
         this.hoveredTile = null;
         this.hoveredSettlement = null;
+        this.hoverRoutePreview = null;
+        this.homeView = null;
         this.dragging = false;
         this.dragMoved = false;
         this.endTurnKeyHeld = false;

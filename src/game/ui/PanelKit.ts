@@ -116,7 +116,7 @@ export class PanelKit {
         y: number,
         label: string,
         value: string,
-        valueColor = TEXT.primary
+        valueColor: string = TEXT.primary
     ): number {
         this.text(this.x, y, label, 9, TEXT.secondary, 'body');
         this.text(
@@ -195,7 +195,7 @@ export class PanelKit {
         return rowY + 23;
     }
 
-    paragraph(y: number, content: string, color = TEXT.secondary): number {
+    paragraph(y: number, content: string, color: string = TEXT.secondary): number {
         const text = this.text(
             this.x,
             y,

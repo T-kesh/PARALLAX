@@ -21,6 +21,7 @@ import {
     drawTerrainGlyph
 } from './UiIcons.ts';
 import { PanelKit, type PanelChip } from './PanelKit.ts';
+import { armyStatusColor, describeArmyStatus } from './ArmyStatus.ts';
 import type { HudState, HudSettlementContext } from './HudTypes.ts';
 
 const PANEL_HEIGHT = UI_LAYOUT.panelHeight;
@@ -141,17 +142,12 @@ export class Inspector {
             `${state.army.remainingMovement.toFixed(1)} / ` +
             `${state.army.movementAllowance.toFixed(1)} MP`
         );
-        y = kit.row(
-            y,
-            'Order',
-            state.armyAnimating
-                ? 'Moving'
-                : state.army.movementOrder
-                    ? 'Marching'
-                    : state.army.remainingMovement <= 0
-                        ? 'Exhausted'
-                        : 'Holding'
+        const overviewStatus = describeArmyStatus(
+            state.army,
+            state.armyAnimating,
+            state.armyNextStepCost
         );
+        y = kit.row(y, 'Status', overviewStatus.label, armyStatusColor(overviewStatus));
 
         y = kit.section(y, 'SETTLEMENTS BY REGION');
 
@@ -378,6 +374,11 @@ export class Inspector {
                 0,
                 1
             );
+        const status = describeArmyStatus(
+            army,
+            state.armyAnimating,
+            state.armyNextStepCost
+        );
         let y = kit.header(
             18,
             'COMMAND',
@@ -410,8 +411,9 @@ export class Inspector {
         y = kit.section(y, 'STATUS');
         y = kit.row(
             y,
-            'Order',
-            state.armyAnimating ? 'Moving' : order ? 'Marching' : 'Holding'
+            'State',
+            status.label,
+            armyStatusColor(status)
         );
         y = kit.row(
             y,
@@ -447,22 +449,7 @@ export class Inspector {
         }
 
         y = kit.section(y, 'COMMAND');
-        let guidance: string;
-
-        if (state.armyAnimating) {
-            guidance = 'Movement is in progress. The next hex commits when ' +
-                'the animation completes.';
-        } else if (order) {
-            guidance = 'Click a traversable tile to replace the current order. ' +
-                'Esc or Cancel Order stops the march.';
-        } else if (army.remainingMovement <= 0) {
-            guidance = 'Movement is exhausted. End turn to replenish the army.';
-        } else {
-            guidance = 'Click a traversable tile to issue a movement order. ' +
-                'Hover the map for a route and cost preview.';
-        }
-
-        y = kit.paragraph(y, guidance);
+        y = kit.paragraph(y, status.guidance);
 
         if (state.routeStatus) {
             kit.text(

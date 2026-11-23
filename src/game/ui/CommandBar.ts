@@ -1,6 +1,7 @@
 import * as Phaser from 'phaser';
 import type { Army } from '../../world/ArmyMovement.ts';
 import type { WorldTile } from '../../world/WorldGenerator.ts';
+import { armyStatusColor, describeArmyStatus } from './ArmyStatus.ts';
 import { UiButton } from './UiButton.ts';
 import { drawArmyGlyph } from './UiIcons.ts';
 import { createUiText } from './UiText.ts';
@@ -16,8 +17,8 @@ import type { HudCallbacks } from './HudTypes.ts';
 export interface CommandBarState {
     army: Army;
     armyTile: WorldTile | null;
-    armySelected: boolean;
     armyAnimating: boolean;
+    armyNextStepCost: number | null;
 }
 
 /** Bottom command deck: army readiness first, then real commands. */
@@ -155,13 +156,11 @@ export class CommandBar {
                 0,
                 1
             );
-        const status = state.armyAnimating
-            ? 'MOVING'
-            : army.movementOrder
-                ? 'ORDERED'
-                : army.remainingMovement <= 0
-                    ? 'EXHAUSTED'
-                    : state.armySelected ? 'SELECTED' : 'HOLDING';
+        const armyStatus = describeArmyStatus(
+            army,
+            state.armyAnimating,
+            state.armyNextStepCost
+        );
 
         this.subtitle.setText(
             tile
@@ -173,16 +172,8 @@ export class CommandBar {
             `${army.remainingMovement.toFixed(1)} / ` +
             `${army.movementAllowance.toFixed(1)} MP`
         );
-        this.status.setText(status);
-        this.status.setColor(
-            status === 'MOVING' || status === 'ORDERED'
-                ? TEXT.verdigris
-                : status === 'EXHAUSTED'
-                    ? TEXT.danger
-                    : status === 'SELECTED'
-                        ? TEXT.accent
-                        : TEXT.muted
-        );
+        this.status.setText(armyStatus.label.toUpperCase());
+        this.status.setColor(armyStatusColor(armyStatus));
         this.drawPips(ratio);
 
         this.centerButton.setEnabled(true);

@@ -19,6 +19,31 @@ export interface HudSettlementContext {
     approaches: number;
 }
 
+export type TooltipRouteTone =
+    | 'complete'
+    | 'partial'
+    | 'blocked'
+    | 'unreachable';
+
+/** Compact hover-route summary rendered by the map tooltip. */
+export interface TooltipRoutePreview {
+    headline: string;
+    status: string;
+    tone: TooltipRouteTone;
+}
+
+export type HudRoutePreview =
+    | {
+        status: 'available';
+        steps: number;
+        totalCost: number;
+        affordableSteps: number;
+        complete: boolean;
+    }
+    | {
+        status: 'unreachable';
+    };
+
 export interface HudState {
     world: HudWorldSummary;
     tile: WorldTile | null;
@@ -37,4 +62,7 @@ export interface HudCallbacks {
     onEndTurn: () => void;
     onCancelOrder: () => void;
     onCenterArmy: () => void;
+    onZoomIn: () => void;
+    onZoomOut: () => void;
+    onResetView: () => void;
 }
