@@ -1,5 +1,6 @@
 import type { Region, Terrain } from '../../world/WorldGenerator.ts';
 import type { SettlementType } from '../../world/StrategicLocations.ts';
+import type { FactionId } from '../../world/SettlementControl.ts';
 
 export const UI_LAYOUT = {
     width: 1024,
@@ -51,6 +52,7 @@ export const DEPTH = {
     armyOrder: 9,
     selection: 10,
     settlementState: 10.5,
+    settlementControl: 10.7,
     army: 12,
     hud: 2000,
     tooltip: 2100,
@@ -143,6 +145,11 @@ export const SETTLEMENT_META: Record<
         color: 0x9a4a4f,
         description: 'A strategic centre'
     }
+};
+
+export const FACTION_COLORS: Record<FactionId, number> = {
+    player: COLORS.verdigris,
+    eastern: COLORS.terracotta
 };
 
 export const REGION_COLORS: Record<Region, number> = {

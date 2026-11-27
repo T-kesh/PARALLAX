@@ -1,5 +1,6 @@
 import * as Phaser from 'phaser';
 import type { Army } from '../../world/ArmyMovement.ts';
+import type { RoundPhase } from '../../world/RoundLifecycle.ts';
 import type { WorldTile } from '../../world/WorldGenerator.ts';
 import { armyStatusColor, describeArmyStatus } from './ArmyStatus.ts';
 import { UiButton } from './UiButton.ts';
@@ -19,6 +20,7 @@ export interface CommandBarState {
     armyTile: WorldTile | null;
     armyAnimating: boolean;
     armyNextStepCost: number | null;
+    roundPhase: RoundPhase;
 }
 
 /** Bottom command deck: army readiness first, then real commands. */
@@ -180,7 +182,7 @@ export class CommandBar {
         this.cancelButton.setEnabled(
             army.movementOrder !== null || state.armyAnimating
         );
-        this.endTurnButton.setEnabled(true);
+        this.endTurnButton.setEnabled(state.roundPhase === 'planning');
     }
 
     getRenderables(): Phaser.GameObjects.GameObject[] {

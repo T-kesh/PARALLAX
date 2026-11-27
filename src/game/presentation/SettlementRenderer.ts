@@ -2,9 +2,11 @@ import * as Phaser from 'phaser';
 import type { SettlementType, StrategicLocation } from '../../world/StrategicLocations.ts';
 import type { WorldTile } from '../../world/WorldGenerator.ts';
 import { SeededRandom } from '../../world/SeededRandom.ts';
+import type { FactionId } from '../../world/SettlementControl.ts';
 import {
     COLORS,
     DEPTH,
+    FACTION_COLORS,
     SETTLEMENT_META
 } from '../ui/Theme.ts';
 
@@ -40,8 +42,11 @@ const PALETTE: SettlementPalette = {
 export class SettlementRenderer {
     private readonly base: Phaser.GameObjects.Graphics;
     private readonly state: Phaser.GameObjects.Graphics;
+    private readonly control: Phaser.GameObjects.Graphics;
     private readonly hexSize: number;
     private readonly getTile: (col: number, row: number) => SettlementTile | undefined;
+    private locations: readonly StrategicLocation[] = [];
+    private controllers: ReadonlyMap<string, FactionId | null> = new Map();
     private selected: StrategicLocation | null = null;
     private hovered: StrategicLocation | null = null;
 
@@ -54,9 +59,11 @@ export class SettlementRenderer {
         this.getTile = getTile;
         this.base = scene.add.graphics().setDepth(DEPTH.settlements);
         this.state = scene.add.graphics().setDepth(DEPTH.settlementState);
+        this.control = scene.add.graphics().setDepth(DEPTH.settlementControl);
     }
 
     render(locations: readonly StrategicLocation[]): void {
+        this.locations = locations;
         this.base.clear();
 
         for (const location of locations) {
@@ -68,6 +75,17 @@ export class SettlementRenderer {
         }
 
         this.drawState();
+        this.drawControl();
+    }
+
+    /**
+     * Runtime ownership layer, kept out of the deterministic base art. Passing
+     * new state redraws only this layer; the world and settlement art are not
+     * regenerated.
+     */
+    setControl(controllers: ReadonlyMap<string, FactionId | null>): void {
+        this.controllers = controllers;
+        this.drawControl();
     }
 
     setSelection(location: StrategicLocation | null): void {
@@ -91,10 +109,76 @@ export class SettlementRenderer {
     destroy(): void {
         this.base.destroy();
         this.state.destroy();
+        this.control.destroy();
     }
 
     getRenderables(): Phaser.GameObjects.GameObject[] {
-        return [this.base, this.state];
+        return [this.base, this.state, this.control];
+    }
+
+    private drawControl(): void {
+        this.control.clear();
+
+        for (const location of this.locations) {
+            const controller = this.controllers.get(location.id);
+
+            if (!controller) {
+                continue;
+            }
+
+            const tile = this.getTile(location.col, location.row);
+
+            if (tile) {
+                this.drawControlPennant(location, tile, controller);
+            }
+        }
+    }
+
+    private drawControlPennant(
+        location: StrategicLocation,
+        tile: SettlementTile,
+        controller: FactionId
+    ): void {
+        const markerY = tile.y - (
+            location.settlementType === 'Town'
+                ? 21
+                : location.settlementType === 'Village' ? 19 : 17
+        ) * (location.settlementType === 'Town'
+            ? 2.3
+            : location.settlementType === 'Village' ? 1.9 : 1.55);
+        const offsetX = location.settlementType === 'Town'
+            ? 21
+            : location.settlementType === 'Village' ? 19 : 17;
+        const x = tile.x + offsetX;
+        const topY = markerY - 8;
+        const baseY = markerY + 8;
+        const color = FACTION_COLORS[controller];
+
+        this.control.lineStyle(3.2, COLORS.ink, 0.5);
+        this.control.lineBetween(x, baseY, x, topY);
+        this.control.lineStyle(1.1, COLORS.parchmentDim, 0.85);
+        this.control.lineBetween(x, baseY, x, topY);
+
+        this.control.fillStyle(COLORS.ink, 0.5);
+        this.control.fillTriangle(
+            x + 1,
+            topY - 2,
+            x + 12,
+            topY + 2.5,
+            x + 1,
+            topY + 7
+        );
+        this.control.fillStyle(color, 0.96);
+        this.control.fillTriangle(
+            x,
+            topY - 1,
+            x + 10,
+            topY + 2.5,
+            x,
+            topY + 6
+        );
+        this.control.fillStyle(COLORS.parchment, 0.9);
+        this.control.fillCircle(x, topY, 1.3);
     }
 
     private drawSettlement(

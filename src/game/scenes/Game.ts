@@ -9,6 +9,32 @@ import type {
     SettlementType,
     StrategicLocation
 } from '../../world/StrategicLocations.ts';
+import {
+    ArmyComposition,
+    createInitialArmyComposition
+} from '../../world/ArmyComposition.ts';
+import {
+    evaluateRecruitmentAvailability,
+    recruitUnits,
+    type RecruitmentArmyContext
+} from '../../world/Recruitment.ts';
+import {
+    UNIT_ARCHETYPES,
+    UNIT_ARCHETYPE_ORDER,
+    getUnitArchetype,
+    type UnitTypeId
+} from '../../world/UnitArchetypes.ts';
+import {
+    SettlementControlRegistry,
+    factionLabel,
+    type SettlementClaimArmyContext
+} from '../../world/SettlementControl.ts';
+import { SuppliesEconomy } from '../../world/SuppliesEconomy.ts';
+import {
+    RoundLifecycle,
+    createLocalRoundLifecycle,
+    type RoundResolutionResult
+} from '../../world/RoundLifecycle.ts';
 import { HexGrid } from '../../world/HexGrid.ts';
 import { findHexPath } from '../../world/HexPathfinding.ts';
 import { SeededRandom } from '../../world/SeededRandom.ts';
@@ -23,6 +49,7 @@ import { MapOverlays } from '../presentation/MapOverlays.ts';
 import { describeArmyStatus } from '../ui/ArmyStatus.ts';
 import {
     Hud,
+    type HudRecruitmentState,
     type HudRoutePreview,
     type HudSettlementContext,
     type HudState,
@@ -56,6 +83,13 @@ export class Game extends Scene {
 
     private readonly tiles: MapTile[] = [];
     private readonly locationsByCoordinate = new Map<number, StrategicLocation>();
+    private settlementControl!: SettlementControlRegistry;
+    private suppliesEconomy!: SuppliesEconomy;
+    private armyComposition!: ArmyComposition;
+    private recruitmentSelection: UnitTypeId | null = null;
+    private selectedArmyId: string | null = null;
+    private recruitmentConfirmLocked = false;
+    private roundLifecycle!: RoundLifecycle;
     private hexGrid!: HexGrid<MapTile>;
     private overlays!: MapOverlays;
     private settlementRenderer!: SettlementRenderer;
@@ -76,7 +110,7 @@ export class Game extends Scene {
     private armyAnimating = false;
     private animationEpoch = 0;
     private endTurnKeyHeld = false;
-    private turn = 1;
+    private lastEndTurnInputAt = Number.NEGATIVE_INFINITY;
     private hoverRoutePreview: HudRoutePreview | null = null;
     private homeView: { zoom: number; scrollX: number; scrollY: number } | null =
         null;
@@ -95,6 +129,7 @@ export class Game extends Scene {
         if (this.movementController) {
             this.movementController.reset();
         }
+        this.roundLifecycle?.reset();
         this.armyAnimating = false;
         this.armySelected = false;
         this.routeOrigin = null;
@@ -105,10 +140,13 @@ export class Game extends Scene {
         this.hoverRoutePreview = null;
         this.homeView = null;
         this.routeStatus = 'Select a tile, settlement or army banner.';
-        this.turn = 1;
         this.dragging = false;
         this.dragMoved = false;
         this.endTurnKeyHeld = false;
+        this.lastEndTurnInputAt = Number.NEGATIVE_INFINITY;
+        this.recruitmentSelection = null;
+        this.selectedArmyId = null;
+        this.recruitmentConfirmLocked = false;
         this.cameras.main.setBackgroundColor('#0b1719');
         const worldBounds = this.generateWorld();
         this.createHud();
@@ -176,13 +214,24 @@ export class Game extends Scene {
         ).setDepth(0);
 
         this.overlays = new MapOverlays(this);
+        this.settlementControl = new SettlementControlRegistry(world.locations);
+        this.suppliesEconomy = new SuppliesEconomy(world.locations);
         this.settlementRenderer = new SettlementRenderer(
             this,
             this.hexSize,
             (col, row) => this.hexGrid.get(col, row)
         );
         this.settlementRenderer.render(world.locations);
+        this.settlementRenderer.setControl(
+            this.settlementControl.getControllers()
+        );
         this.createArmyMarker();
+        this.armyComposition = createInitialArmyComposition(this.army.id);
+        this.roundLifecycle = createLocalRoundLifecycle(
+            this.movementController,
+            this.settlementControl,
+            this.suppliesEconomy
+        );
         this.mapRenderables = [
             terrainImage,
             ...this.overlays.getRenderables(),
@@ -1097,8 +1146,15 @@ export class Game extends Scene {
     }
 
     private selectTile(tile: MapTile) {
+        const previousSettlementId = this.selectedSettlement?.id ?? null;
+
         this.selectedTile = tile;
         this.selectedSettlement = this.getSettlementAt(tile);
+
+        if ((this.selectedSettlement?.id ?? null) !== previousSettlementId) {
+            this.clearRecruitmentSelection();
+        }
+
         this.overlays.drawSelection(
             tile,
             this.hexSize,
@@ -1127,6 +1183,7 @@ export class Game extends Scene {
             const result = this.movementController.requestOrder(tile);
 
             if (result.status === 'queued') {
+                this.clearRecruitmentSelection();
                 this.routeStatus =
                     `Replacement order queued for ${tile.col}, ${tile.row}.`;
                 this.drawArmyOrder();
@@ -1143,6 +1200,7 @@ export class Game extends Scene {
                 return;
             }
 
+            this.clearRecruitmentSelection();
             this.drawArmyOrder();
             this.routeStatus = this.army.movementOrder
                 ? `Army ordered to ${tile.col}, ${tile.row}.`
@@ -1193,6 +1251,11 @@ export class Game extends Scene {
     }
 
     private selectArmy() {
+        if (this.selectedArmyId !== this.army.id) {
+            this.clearRecruitmentSelection();
+        }
+
+        this.selectedArmyId = this.army.id;
         this.armySelected = true;
         this.clearRoutePreview();
         this.routeStatus = 'Army selected.';
@@ -1215,6 +1278,10 @@ export class Game extends Scene {
         this.hoverRoutePreview = null;
         this.overlays.clearRoutePreview();
         this.overlays.clearHoverPath();
+    }
+
+    private clearRecruitmentSelection() {
+        this.recruitmentSelection = null;
     }
 
     private cancelArmyCommand() {
@@ -1241,8 +1308,10 @@ export class Game extends Scene {
 
         if (this.selectedTile || this.armySelected) {
             this.armySelected = false;
+            this.selectedArmyId = null;
             this.selectedTile = null;
             this.selectedSettlement = null;
+            this.clearRecruitmentSelection();
             this.clearHover();
             this.overlays.clearSelection();
             this.settlementRenderer.setSelection(null);
@@ -1340,6 +1409,7 @@ export class Game extends Scene {
         if (preparation.status === 'ready') {
             const step = preparation.step;
             const animationEpoch = this.animationEpoch;
+            this.clearRecruitmentSelection();
             this.armyAnimating = true;
             this.drawArmyMarker();
             this.drawArmyOrder();
@@ -1375,11 +1445,13 @@ export class Game extends Scene {
                     }
 
                     if (completion.turnReplenished) {
-                        this.turn++;
-                        this.hud.showNotice(
-                            `Turn ${this.turn} begins. Movement replenished.`,
-                            'success'
-                        );
+                        const resolution =
+                            this.roundLifecycle.completeQueuedMovementStep(
+                                completion.turnReplenished
+                            );
+                        if (resolution) {
+                            this.applyRoundResolutionFeedback(resolution);
+                        }
                     }
 
                     if (
@@ -1389,9 +1461,6 @@ export class Game extends Scene {
                         this.routeStatus =
                             `Replacement order rejected: ` +
                             `${completion.replacementResult.status}.`;
-                    } else if (completion.turnReplenished) {
-                        this.routeStatus =
-                            'Turn ended; movement replenished.';
                     } else if (stepResult?.status === 'blocked') {
                         this.routeStatus =
                             'Movement stopped because the next tile is blocked.';
@@ -1417,6 +1486,7 @@ export class Game extends Scene {
                     this.animationEpoch++;
                     this.armyAnimating = false;
                     this.movementController.reset();
+                    this.roundLifecycle?.cancelPendingEndTurn();
                     const currentTile = this.hexGrid.get(
                         this.army.position.col,
                         this.army.position.row
@@ -1461,23 +1531,27 @@ export class Game extends Scene {
     }
 
     private handleEndTurn() {
-        const result = this.movementController.endTurn();
-        if (result === 'already-queued') {
+        // The HUD button, T shortcut and a queued completion can otherwise
+        // chain a second resolution from one rapid input burst.
+        const now = this.time.now;
+
+        if (now - this.lastEndTurnInputAt < 500) {
             return;
         }
 
-        if (result === 'replenished') {
-            this.turn++;
-            this.routeStatus = 'Turn ended; movement replenished.';
-            this.hud.showNotice(
-                `Turn ${this.turn} begins. Movement replenished.`,
-                'success'
-            );
+        this.lastEndTurnInputAt = now;
+        const result = this.roundLifecycle.requestEndTurn();
+        if (result.status === 'ignored') {
+            return;
+        }
+
+        if (result.status === 'resolved') {
+            this.applyRoundResolutionFeedback(result.resolution);
         } else {
             this.routeStatus =
-                'Turn transition queued until this hex movement completes.';
+                'Round transition queued until this hex movement completes.';
             this.hud.showNotice(
-                'Turn transition queued until the current march completes.',
+                'Round transition queued until the current march completes.',
                 'info'
             );
         }
@@ -1491,6 +1565,19 @@ export class Game extends Scene {
         if (!this.armyAnimating) {
             this.refreshHoverFeedback();
         }
+    }
+
+    private applyRoundResolutionFeedback(resolution: RoundResolutionResult) {
+        this.routeStatus =
+            `Round ${resolution.resolvedRound} resolved ` +
+            `(+${resolution.suppliesEarned} Supplies, ` +
+            `balance ${resolution.suppliesBalance}). Movement replenished.`;
+        this.hud.showNotice(
+            `Round ${resolution.resolvedRound} resolved: ` +
+            `+${resolution.suppliesEarned} Supplies ` +
+            `(Balance: ${resolution.suppliesBalance}).`,
+            'success'
+        );
     }
 
     private handleEndTurnKeyDown() {
@@ -1513,7 +1600,11 @@ export class Game extends Scene {
             onCenterArmy: () => this.centerOnArmy(),
             onZoomIn: () => this.zoomBy(1.25),
             onZoomOut: () => this.zoomBy(0.8),
-            onResetView: () => this.resetView()
+            onResetView: () => this.resetView(),
+            onClaimSettlement: () => this.claimSelectedSettlement(),
+            onSelectRecruitmentUnit: unitType =>
+                this.selectRecruitmentUnit(unitType),
+            onConfirmRecruitment: () => this.confirmRecruitment()
         });
         this.refreshHud();
     }
@@ -1631,8 +1722,11 @@ export class Game extends Scene {
             world: this.buildWorldSummary(),
             tile: this.selectedTile,
             settlement: this.selectedSettlement,
-            settlementContext: settlementTile
-                ? this.getSettlementContext(settlementTile)
+            settlementContext: settlementTile && this.selectedSettlement
+                ? this.getSettlementContext(
+                    settlementTile,
+                    this.selectedSettlement
+                )
                 : null,
             army: this.army,
             armyTile,
@@ -1640,7 +1734,56 @@ export class Game extends Scene {
             armyAnimating: this.armyAnimating,
             armyNextStepCost: this.nextStepCost(),
             armyRemainingRouteCost: remainingRouteCost,
-            routeStatus: this.routeStatus
+            routeStatus: this.routeStatus,
+            composition: this.buildCompositionState(),
+            recruitment: this.buildRecruitmentState(armyTile)
+        };
+    }
+
+    private buildCompositionState() {
+        return {
+            armyId: this.armyComposition.armyId,
+            totalUnits: this.armyComposition.totalUnits,
+            units: this.armyComposition.getUnits().map(unit => ({
+                ...unit,
+                name: UNIT_ARCHETYPES[unit.unitType].name,
+                role: UNIT_ARCHETYPES[unit.unitType].role
+            }))
+        };
+    }
+
+    private buildRecruitmentState(armyTile: MapTile | null): HudRecruitmentState {
+        const site = armyTile ? this.getSettlementAt(armyTile) : null;
+        const controller = site
+            ? this.settlementControl.get(site.id)?.controller ?? null
+            : null;
+        const availability = evaluateRecruitmentAvailability(
+            site,
+            controller,
+            this.recruitmentArmyContext()
+        );
+        const supplies = this.suppliesEconomy.getSupplies('player');
+        const options = UNIT_ARCHETYPE_ORDER.map(archetype => ({
+            unitType: archetype.id,
+            name: archetype.name,
+            role: archetype.role,
+            cost: archetype.cost,
+            affordable: supplies >= archetype.cost,
+            selected: this.recruitmentSelection === archetype.id
+        }));
+        const selected = options.find(option => option.selected);
+
+        return {
+            status: availability.status,
+            reason: availability.status === 'unavailable'
+                ? availability.reason
+                : null,
+            controller,
+            supplies,
+            options,
+            selectedUnitType: selected?.unitType ?? null,
+            canConfirm: availability.status === 'available' &&
+                selected?.affordable === true
         };
     }
 
@@ -1667,7 +1810,11 @@ export class Game extends Scene {
         }
 
         return {
-            turn: this.turn,
+            round: this.roundLifecycle.round,
+            roundPhase: this.roundLifecycle.phase,
+            supplies: this.suppliesEconomy.getSupplies('player'),
+            lastSuppliesEarned:
+                this.roundLifecycle.lastResolution?.suppliesEarned ?? null,
             settlementCount: this.locationsByCoordinate.size,
             armyCount: 1,
             settlementsByRegion,
@@ -1675,8 +1822,20 @@ export class Game extends Scene {
         };
     }
 
-    private getSettlementContext(tile: MapTile): HudSettlementContext {
+    private getSettlementContext(
+        tile: MapTile,
+        settlement: StrategicLocation
+    ): HudSettlementContext {
         const neighbors = this.getNeighborTiles(tile);
+        const control = this.settlementControl.get(settlement.id);
+        const claim = this.settlementControl.evaluateClaim(
+            settlement,
+            this.claimArmyContext()
+        );
+        const economy = this.suppliesEconomy.getSettlementInfo(
+            settlement,
+            control?.controller ?? null
+        );
 
         return {
             riverAccess:
@@ -1694,8 +1853,143 @@ export class Game extends Scene {
                 neighbor =>
                     neighbor.traversable &&
                     neighbor.movementCost !== null
-            ).length
+            ).length,
+            control: {
+                controller: control?.controller ?? null,
+                armyPresent:
+                    this.army.position.col === settlement.col &&
+                    this.army.position.row === settlement.row,
+                claimable: claim.status === 'eligible',
+                rejection: claim.status === 'rejected' ? claim.reason : null
+            },
+            economy: {
+                developmentLevel: economy.developmentLevel,
+                baseYield: economy.baseYield,
+                developmentBonus: economy.developmentBonus,
+                potentialYield: economy.potentialYield,
+                currentOutput: economy.currentOutput
+            }
         };
+    }
+
+    private claimArmyContext(): SettlementClaimArmyContext {
+        return {
+            position: { ...this.army.position },
+            animating: this.armyAnimating,
+            hasPendingStep: this.movementController.pendingStep !== null,
+            hasMovementOrder: this.army.movementOrder !== null
+        };
+    }
+
+    private recruitmentArmyContext(): RecruitmentArmyContext {
+        return {
+            armyId: this.army.id,
+            ...this.claimArmyContext()
+        };
+    }
+
+    private selectRecruitmentUnit(unitType: UnitTypeId) {
+        if (!getUnitArchetype(unitType)) {
+            return;
+        }
+
+        this.recruitmentSelection = unitType;
+        this.refreshHud();
+    }
+
+    private confirmRecruitment() {
+        if (this.recruitmentConfirmLocked) {
+            return;
+        }
+
+        const unitType = this.recruitmentSelection;
+
+        if (!unitType) {
+            this.routeStatus = 'Select a unit type to recruit.';
+            this.refreshHud();
+            return;
+        }
+
+        const armyTile = this.hexGrid.get(
+            this.army.position.col,
+            this.army.position.row
+        );
+        const site = armyTile ? this.getSettlementAt(armyTile) : null;
+        const controller = site
+            ? this.settlementControl.get(site.id)?.controller ?? null
+            : null;
+        let result: ReturnType<typeof recruitUnits>;
+
+        this.recruitmentConfirmLocked = true;
+
+        try {
+            result = recruitUnits({
+                site,
+                controller,
+                army: this.recruitmentArmyContext(),
+                composition: this.armyComposition,
+                economy: this.suppliesEconomy,
+                unitType,
+                quantity: 1
+            });
+        } finally {
+            this.recruitmentConfirmLocked = false;
+        }
+
+        if (result.status === 'rejected') {
+            const reason = result.reason.replace(/-/g, ' ');
+
+            this.routeStatus = `Recruitment rejected: ${reason}.`;
+            this.hud.showNotice(this.routeStatus, 'warning');
+            this.refreshHud();
+            return;
+        }
+
+        // A successful confirmation consumes the choice. Any further
+        // recruitment needs a fresh unit selection, which prevents a
+        // double-click from starting a second transaction.
+        this.clearRecruitmentSelection();
+        this.routeStatus =
+            `${result.unitName} recruited for ${result.totalCost} Supplies. ` +
+            `Balance ${result.remainingSupplies}.`;
+        this.hud.showNotice(
+            `${result.unitName} recruited · -${result.totalCost} Supplies ` +
+            `(Balance: ${result.remainingSupplies}).`,
+            'success'
+        );
+        this.refreshHud();
+    }
+
+    private claimSelectedSettlement() {
+        const settlement = this.selectedSettlement;
+        const result = this.settlementControl.claim(
+            settlement,
+            this.claimArmyContext()
+        );
+
+        if (result.status !== 'claimed') {
+            this.routeStatus =
+                `Claim rejected: ${result.reason.replace(/-/g, ' ')}.`;
+            this.hud.showNotice(this.routeStatus, 'warning');
+            this.refreshHud();
+            return;
+        }
+
+        this.settlementRenderer.setControl(
+            this.settlementControl.getControllers()
+        );
+        this.routeStatus =
+            `${settlement?.settlementType ?? 'Settlement'} claimed for the player.`;
+        this.hud.showNotice(
+            `${settlement?.settlementType ?? 'Settlement'} claimed for the player.`,
+            'success'
+        );
+        if (this.selectedTile) {
+            this.selectTile(this.selectedTile);
+        } else {
+            this.refreshHud();
+        }
+        this.refreshHoverFeedback();
     }
 
     private configureCamera(worldWidth: number, worldHeight: number) {
@@ -1869,9 +2163,13 @@ export class Game extends Scene {
         ];
 
         if (settlement) {
+            const controller = this.settlementControl
+                .get(settlement.id)?.controller ?? null;
+
             detailParts.push(
                 `${SETTLEMENT_META[settlement.settlementType].description}.`
             );
+            detailParts.push(`Controller ${factionLabel(controller)}`);
         } else if (!tile.traversable) {
             detailParts.push('Impassable to armies.');
         }
@@ -2083,6 +2381,7 @@ export class Game extends Scene {
         if (this.movementController) {
             this.movementController.reset();
         }
+        this.roundLifecycle?.reset();
 
         this.hud?.destroy();
         this.overlays?.destroy();

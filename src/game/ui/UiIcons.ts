@@ -190,3 +190,20 @@ export function drawDiamond(
     graphics.closePath();
     graphics.fillPath();
 }
+
+export function drawSuppliesGlyph(
+    graphics: Phaser.GameObjects.Graphics,
+    x: number,
+    y: number,
+    size: number,
+    color: number
+): void {
+    const half = size * 0.72;
+
+    graphics.fillStyle(color, 0.2);
+    graphics.fillRect(x - half, y - half * 0.78, half * 2, half * 1.56);
+    graphics.lineStyle(1.1, color, 0.92);
+    graphics.strokeRect(x - half, y - half * 0.78, half * 2, half * 1.56);
+    graphics.lineBetween(x - half, y - half * 0.15, x + half, y - half * 0.15);
+    graphics.lineBetween(x, y - half * 0.78, x, y + half * 0.78);
+}

@@ -13,9 +13,15 @@ import type {
 } from './HudTypes.ts';
 
 export type {
+    HudArmyComposition,
     HudCallbacks,
+    HudCompositionUnit,
+    HudRecruitmentOption,
+    HudRecruitmentState,
     HudRoutePreview,
     HudSettlementContext,
+    HudSettlementControl,
+    HudSettlementEconomy,
     HudState,
     HudWorldSummary,
     TooltipRoutePreview,
@@ -36,7 +42,7 @@ export class Hud {
 
     constructor(scene: Phaser.Scene, callbacks: HudCallbacks) {
         this.topBar = new TopBar(scene);
-        this.inspector = new Inspector(scene);
+        this.inspector = new Inspector(scene, callbacks);
         this.commandBar = new CommandBar(scene, callbacks);
         this.mapControls = new MapControls(scene, callbacks);
         this.tooltip = new Tooltip(scene);
@@ -45,7 +51,9 @@ export class Hud {
 
     update(state: HudState): void {
         this.topBar.update({
-            turn: state.world.turn,
+            round: state.world.round,
+            supplies: state.world.supplies,
+            lastSuppliesEarned: state.world.lastSuppliesEarned,
             settlementCount: state.world.settlementCount,
             armyCount: state.world.armyCount
         });
@@ -53,7 +61,8 @@ export class Hud {
             army: state.army,
             armyTile: state.armyTile,
             armyAnimating: state.armyAnimating,
-            armyNextStepCost: state.armyNextStepCost
+            armyNextStepCost: state.armyNextStepCost,
+            roundPhase: state.world.roundPhase
         });
         this.inspector.render(state);
     }

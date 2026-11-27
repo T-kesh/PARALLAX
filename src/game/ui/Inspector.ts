@@ -21,8 +21,19 @@ import {
     drawTerrainGlyph
 } from './UiIcons.ts';
 import { PanelKit, type PanelChip } from './PanelKit.ts';
+import { RecruitmentPanel } from './RecruitmentPanel.ts';
+import { UiButton } from './UiButton.ts';
 import { armyStatusColor, describeArmyStatus } from './ArmyStatus.ts';
-import type { HudState, HudSettlementContext } from './HudTypes.ts';
+import {
+    factionLabel,
+    type FactionId
+} from '../../world/SettlementControl.ts';
+import type {
+    HudCallbacks,
+    HudRecruitmentState,
+    HudSettlementContext,
+    HudState
+} from './HudTypes.ts';
 
 const PANEL_HEIGHT = UI_LAYOUT.panelHeight;
 const CONTENT_X = 18;
@@ -35,9 +46,13 @@ export class Inspector {
     private readonly root: Phaser.GameObjects.Container;
     private readonly chrome: Phaser.GameObjects.Graphics;
     private readonly content: Phaser.GameObjects.Container;
+    private readonly claimButton: UiButton;
+    private readonly recruitButton: UiButton;
+    private readonly recruitmentPanel: RecruitmentPanel;
+    private footerText?: Phaser.GameObjects.Text;
     private rules?: Phaser.GameObjects.Graphics;
 
-    constructor(scene: Phaser.Scene) {
+    constructor(scene: Phaser.Scene, callbacks: HudCallbacks) {
         this.scene = scene;
         this.root = scene.add
             .container(UI_LAYOUT.panelX, UI_LAYOUT.panelY)
@@ -45,11 +60,48 @@ export class Inspector {
             .setDepth(DEPTH.hud);
         this.chrome = scene.add.graphics();
         this.content = scene.add.container(0, 0);
-        this.root.add([this.chrome, this.content]);
+        this.claimButton = new UiButton(
+            scene,
+            CONTENT_X,
+            PANEL_HEIGHT - 32,
+            CONTENT_WIDTH,
+            24,
+            'Claim settlement',
+            callbacks.onClaimSettlement,
+            'accent'
+        );
+        this.claimButton.setVisible(false);
+        this.claimButton.setEnabled(false);
+        this.recruitButton = new UiButton(
+            scene,
+            CONTENT_X,
+            PANEL_HEIGHT - 32,
+            CONTENT_WIDTH,
+            24,
+            'Confirm recruitment',
+            callbacks.onConfirmRecruitment,
+            'accent'
+        );
+        this.recruitButton.setVisible(false);
+        this.recruitButton.setEnabled(false);
+        this.recruitmentPanel = new RecruitmentPanel(
+            scene,
+            CONTENT_X,
+            CONTENT_WIDTH,
+            callbacks.onSelectRecruitmentUnit
+        );
+        this.root.add([
+            this.chrome,
+            this.content,
+            this.recruitmentPanel.container,
+            this.claimButton.container,
+            this.recruitButton.container
+        ]);
         this.drawFrame();
     }
 
     render(state: HudState): void {
+        this.recruitmentPanel.hide();
         this.content.removeAll(true);
 
         const rules = this.scene.add.graphics();
@@ -78,7 +130,7 @@ export class Inspector {
             ? 'ESC  CANCEL COMMAND'
             : state.tile ? 'ESC  CLEAR SELECTION' : 'SELECT A TILE OR BANNER';
 
-        kit.text(
+        this.footerText = kit.text(
             CONTENT_X,
             PANEL_HEIGHT - 26,
             footer,
@@ -87,6 +139,37 @@ export class Inspector {
             'body',
             { letterSpacing: 1.3 }
         );
+
+        const claimable = state.settlementContext?.control.claimable === true;
+        const selectedOption = state.recruitment.options.find(option =>
+            option.selected
+        );
+        const recruiting = state.armySelected &&
+            state.recruitment.status === 'available';
+        const showRecruitConfirm = recruiting && !!selectedOption;
+        const anyAffordable = state.recruitment.options.some(
+            option => option.affordable
+        );
+
+        this.claimButton.setEnabled(claimable);
+        this.claimButton.setVisible(claimable);
+        this.recruitButton.setVisible(showRecruitConfirm);
+        this.recruitButton.setEnabled(
+            showRecruitConfirm && state.recruitment.canConfirm
+        );
+        if (showRecruitConfirm) {
+            this.recruitButton.setLabel(
+                `Confirm · ${selectedOption.cost} Supplies`
+            );
+        }
+        this.footerText.setText(
+            recruiting && !showRecruitConfirm
+                ? anyAffordable
+                    ? 'SELECT A UNIT TO RECRUIT'
+                    : 'INSUFFICIENT SUPPLIES'
+                : footer
+        );
+        this.footerText.setVisible(!claimable && !showRecruitConfirm);
     }
 
     getRenderables(): Phaser.GameObjects.GameObject[] {
@@ -130,7 +213,15 @@ export class Inspector {
         );
 
         y = kit.section(y, 'WORLD');
-        y = kit.row(y, 'Campaign turn', String(state.world.turn).padStart(2, '0'));
+        y = kit.row(y, 'Campaign round', String(state.world.round).padStart(2, '0'));
+        y = kit.row(
+            y,
+            'Supplies',
+            state.world.lastSuppliesEarned === null
+                ? String(state.world.supplies)
+                : `${state.world.supplies} (+${state.world.lastSuppliesEarned} last)`,
+            TEXT.accentBright
+        );
         y = kit.row(y, 'Settlements', String(state.world.settlementCount));
         y = kit.row(y, 'Army banners', String(state.world.armyCount));
 
@@ -311,6 +402,43 @@ export class Inspector {
 
         y = kit.chipRow(y, chips);
 
+        const control = context?.control;
+        const economy = context?.economy;
+
+        y = kit.section(y, 'CONTROL');
+        y = kit.row(
+            y,
+            'Controller',
+            factionLabel(control?.controller ?? null),
+            factionTextColor(control?.controller ?? null)
+        );
+        y = kit.row(
+            y,
+            'Army present',
+            control?.armyPresent ? 'Yes' : 'No'
+        );
+        y = kit.row(
+            y,
+            'Claim status',
+            control?.claimable ? 'Claimable' : 'Not claimable',
+            control?.claimable ? TEXT.verdigris : TEXT.muted
+        );
+
+        y = kit.section(y, 'ECONOMY');
+        y = kit.row(
+            y,
+            'Development',
+            `Level ${economy?.developmentLevel ?? 0}`
+        );
+        y = kit.row(
+            y,
+            'Supplies',
+            control?.controller === 'player'
+                ? `+${economy?.currentOutput ?? 0} / round`
+                : `0 / round (+${economy?.potentialYield ?? 0} if claimed)`,
+            control?.controller === 'player' ? TEXT.verdigris : TEXT.muted
+        );
+
         y = kit.section(y, 'SITE');
         y = kit.row(y, 'Terrain', tile.terrain);
         y = kit.row(y, 'Movement cost', formatMovement(tile.movementCost));
@@ -349,15 +477,6 @@ export class Inspector {
             `${formatIndex(tile.temperature)} / 100`,
             tile.temperature,
             COLORS.ochre
-        );
-
-        y = kit.section(y, 'STRATEGIC VALUE');
-        y = kit.row(y, 'River access', context?.riverAccess ? 'Yes' : 'No');
-        y = kit.row(y, 'Mountain pass', context?.passAccess ? 'Yes' : 'No');
-        y = kit.row(
-            y,
-            'Defensible site',
-            tile.defenceModifier > 0 ? 'Yes' : 'Open ground'
         );
 
         y = kit.section(y, 'NOTES');
@@ -408,6 +527,36 @@ export class Inspector {
             COLORS.verdigris
         );
 
+        y = kit.section(
+            y,
+            `FORCES · ${state.composition.totalUnits} UNITS`
+        );
+
+        if (state.composition.units.length === 0) {
+            y = kit.row(y, 'Composition', 'No troops');
+        } else {
+            for (const unit of state.composition.units) {
+                y = kit.row(
+                    y,
+                    unit.name,
+                    `× ${unit.quantity}`,
+                    TEXT.primary
+                );
+            }
+        }
+
+        const control = state.settlementContext?.control;
+
+        if (state.settlement && control?.armyPresent) {
+            y = kit.row(
+                y,
+                'Stationed at',
+                `${state.settlement.settlementType} · ` +
+                `${factionLabel(control.controller)}`,
+                factionTextColor(control.controller)
+            );
+        }
+
         y = kit.section(y, 'STATUS');
         y = kit.row(
             y,
@@ -422,29 +571,23 @@ export class Inspector {
         );
         y = kit.row(y, 'Terrain', state.armyTile?.terrain ?? 'Unknown');
 
+        y = this.renderRecruitment(kit, state, y);
+
         if (order) {
             y = kit.section(y, 'ROUTE');
             y = kit.row(
                 y,
                 'Destination',
-                formatCoordinates(order.destination.col, order.destination.row)
+                `${formatCoordinates(order.destination.col, order.destination.row)}` +
+                ` · ${order.remainingRoute.length} steps`
             );
             y = kit.row(
                 y,
-                'Steps remaining',
-                String(order.remainingRoute.length)
-            );
-            y = kit.row(
-                y,
-                'Route cost',
-                state.armyRemainingRouteCost === null
+                'Route',
+                `${state.armyRemainingRouteCost === null
                     ? '—'
-                    : `${state.armyRemainingRouteCost.toFixed(1)} MP`
-            );
-            y = kit.row(
-                y,
-                'Next step',
-                formatMovement(state.armyNextStepCost)
+                    : `${state.armyRemainingRouteCost.toFixed(1)} MP`}` +
+                ` · next ${formatMovement(state.armyNextStepCost)}`
             );
         }
 
@@ -465,6 +608,54 @@ export class Inspector {
                 }
             );
         }
+    }
+
+    private renderRecruitment(
+        kit: PanelKit,
+        state: HudState,
+        y: number
+    ): number {
+        const recruitment = state.recruitment;
+
+        y = kit.section(y, 'RECRUITMENT');
+
+        if (recruitment.status === 'unavailable') {
+            return kit.paragraph(
+                y,
+                recruitmentReasonText(recruitment),
+                TEXT.muted
+            );
+        }
+
+        this.recruitmentPanel.show(y, recruitment);
+        y += this.recruitmentPanel.height + 4;
+
+        const selected = recruitment.options.find(option => option.selected);
+        const affordable = recruitment.options.filter(
+            option => option.affordable
+        ).length;
+
+        if (!selected) {
+            return kit.paragraph(
+                y,
+                affordable > 0
+                    ? `${affordable} of ${recruitment.options.length} unit ` +
+                        'types affordable. Select one.'
+                    : 'Insufficient Supplies for any unit type.',
+                affordable > 0 ? TEXT.secondary : TEXT.muted
+            );
+        }
+
+        const shortfall = selected.cost - recruitment.supplies;
+
+        return kit.paragraph(
+            y,
+            shortfall > 0
+                ? `${selected.name} requires ${shortfall} more Supplies.`
+                : `${selected.name} selected · ` +
+                    `${selected.cost} Supplies.`,
+            shortfall > 0 ? TEXT.danger : TEXT.secondary
+        );
     }
 
     private tileChips(
@@ -671,5 +862,37 @@ export class Inspector {
         );
         graphics.lineStyle(1, COLORS.brass, 0.28);
         graphics.lineBetween(CONTENT_X, height - 33, CONTENT_X + 24, height - 33);
+    }
+}
+
+function factionTextColor(controller: FactionId | null): string {
+    if (controller === 'player') {
+        return TEXT.verdigris;
+    }
+
+    if (controller === 'eastern') {
+        return TEXT.danger;
+    }
+
+    return TEXT.muted;
+}
+
+function recruitmentReasonText(recruitment: HudRecruitmentState): string {
+    switch (recruitment.reason) {
+        case 'settlement-not-found':
+            return 'No settlement here. Move the army onto a player-held ' +
+                'settlement to recruit.';
+        case 'settlement-not-player-controlled':
+            return recruitment.controller === 'eastern'
+                ? 'This settlement is held by the Eastern faction.'
+                : 'This settlement is neutral. Claim it before recruiting.';
+        case 'army-not-present':
+            return 'The army must be stationed on the settlement hex.';
+        case 'army-animating':
+            return 'The army must finish moving before it can recruit.';
+        case 'pending-movement':
+            return 'Cancel the army’s movement order before recruiting.';
+        default:
+            return 'Recruitment is unavailable.';
     }
 }

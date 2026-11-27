@@ -1,19 +1,28 @@
 import * as Phaser from 'phaser';
-import { drawArmyGlyph, drawCompass, drawSettlementGlyph } from './UiIcons.ts';
+import {
+    drawArmyGlyph,
+    drawCompass,
+    drawSettlementGlyph,
+    drawSuppliesGlyph
+} from './UiIcons.ts';
 import { createUiText } from './UiText.ts';
 import { COLORS, DEPTH, TEXT, UI_LAYOUT } from './Theme.ts';
 
 export interface TopBarState {
-    turn: number;
+    round: number;
+    supplies: number;
+    lastSuppliesEarned: number | null;
     settlementCount: number;
     armyCount: number;
 }
 
-/** Campaign banner: identity, turn and the two real world counters. */
+/** Campaign banner: identity, round, supplies and the world counters. */
 export class TopBar {
     private readonly root: Phaser.GameObjects.Container;
     private readonly chrome: Phaser.GameObjects.Graphics;
-    private readonly turnValue: Phaser.GameObjects.Text;
+    private readonly roundValue: Phaser.GameObjects.Text;
+    private readonly suppliesValue: Phaser.GameObjects.Text;
+    private readonly lastEarnedValue: Phaser.GameObjects.Text;
     private readonly settlementValue: Phaser.GameObjects.Text;
     private readonly armyValue: Phaser.GameObjects.Text;
 
@@ -45,11 +54,11 @@ export class TopBar {
                 letterSpacing: 2.2
             }
         );
-        const turnLabel = createUiText(
+        const roundLabel = createUiText(
             scene,
             UI_LAYOUT.width / 2,
             21,
-            'CAMPAIGN TURN',
+            'CAMPAIGN ROUND',
             {
                 size: 7,
                 font: 'body',
@@ -59,7 +68,7 @@ export class TopBar {
                 originY: 0.5
             }
         );
-        this.turnValue = createUiText(
+        this.roundValue = createUiText(
             scene,
             UI_LAYOUT.width / 2,
             35,
@@ -71,6 +80,54 @@ export class TopBar {
                 letterSpacing: 1.4,
                 originX: 0.5,
                 originY: 0.5
+            }
+        );
+        const suppliesLabel = createUiText(
+            scene,
+            628,
+            35,
+            'SUPPLIES',
+            {
+                size: 7,
+                font: 'body',
+                color: TEXT.muted,
+                letterSpacing: 1.2
+            }
+        );
+        this.suppliesValue = createUiText(
+            scene,
+            628,
+            17,
+            '0',
+            {
+                size: 13,
+                font: 'display',
+                color: TEXT.accentBright,
+                letterSpacing: 0.6
+            }
+        );
+        const lastEarnedLabel = createUiText(
+            scene,
+            704,
+            35,
+            'LAST ROUND',
+            {
+                size: 7,
+                font: 'body',
+                color: TEXT.muted,
+                letterSpacing: 1.2
+            }
+        );
+        this.lastEarnedValue = createUiText(
+            scene,
+            704,
+            17,
+            '—',
+            {
+                size: 13,
+                font: 'display',
+                color: TEXT.muted,
+                letterSpacing: 0.6
             }
         );
         const settlementLabel = createUiText(
@@ -125,8 +182,12 @@ export class TopBar {
         this.root.add([
             brand,
             brandSub,
-            turnLabel,
-            this.turnValue,
+            roundLabel,
+            this.roundValue,
+            suppliesLabel,
+            this.suppliesValue,
+            lastEarnedLabel,
+            this.lastEarnedValue,
             settlementLabel,
             this.settlementValue,
             armyLabel,
@@ -135,7 +196,17 @@ export class TopBar {
     }
 
     update(state: TopBarState): void {
-        this.turnValue.setText(String(state.turn).padStart(2, '0'));
+        this.roundValue.setText(String(state.round).padStart(2, '0'));
+        this.suppliesValue.setText(String(state.supplies));
+        if (state.lastSuppliesEarned === null) {
+            this.lastEarnedValue.setText('—');
+            this.lastEarnedValue.setColor(TEXT.muted);
+        } else {
+            this.lastEarnedValue.setText(`+${state.lastSuppliesEarned}`);
+            this.lastEarnedValue.setColor(
+                state.lastSuppliesEarned > 0 ? TEXT.verdigris : TEXT.secondary
+            );
+        }
         this.settlementValue.setText(String(state.settlementCount));
         this.armyValue.setText(String(state.armyCount));
     }
@@ -175,8 +246,10 @@ export class TopBar {
         graphics.fillRect(485, 47, 54, 1);
 
         graphics.lineStyle(1, COLORS.lineSoft, 0.9);
+        graphics.lineBetween(794, 16, 794, 44);
         graphics.lineBetween(906, 16, 906, 44);
 
+        drawSuppliesGlyph(graphics, 614, 28, 7, COLORS.brass);
         drawSettlementGlyph(graphics, 812, 28, 7, COLORS.sage);
         drawArmyGlyph(graphics, 932, 29, 7, COLORS.oxblood, COLORS.parchment);
     }

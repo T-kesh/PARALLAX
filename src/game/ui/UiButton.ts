@@ -13,7 +13,7 @@ export class UiButton {
     private readonly width: number;
     private readonly height: number;
     private readonly onClick: () => void;
-    private readonly tone: UiButtonTone;
+    private tone: UiButtonTone;
     private enabled = true;
     private hovered = false;
     private pressed = false;
@@ -115,6 +115,19 @@ export class UiButton {
 
     setVisible(visible: boolean): void {
         this.container.setVisible(visible);
+    }
+
+    setLabel(label: string): void {
+        this.label.setText(label.toUpperCase());
+    }
+
+    setTone(tone: UiButtonTone): void {
+        if (this.tone === tone) {
+            return;
+        }
+
+        this.tone = tone;
+        this.draw();
     }
 
     destroy(): void {

@@ -1,22 +1,81 @@
 import type { Army } from '../../world/ArmyMovement.ts';
+import type { RoundPhase } from '../../world/RoundLifecycle.ts';
+import type { RecruitmentUnavailableReason } from '../../world/Recruitment.ts';
+import type { UnitTypeId } from '../../world/UnitArchetypes.ts';
 import type {
     SettlementType,
     StrategicLocation
 } from '../../world/StrategicLocations.ts';
+import type {
+    FactionId,
+    SettlementClaimRejection
+} from '../../world/SettlementControl.ts';
 import type { Region, WorldTile } from '../../world/WorldGenerator.ts';
 
 export interface HudWorldSummary {
-    turn: number;
+    round: number;
+    roundPhase: RoundPhase;
+    supplies: number;
+    lastSuppliesEarned: number | null;
     settlementCount: number;
     armyCount: number;
     settlementsByRegion: Record<Region, number>;
     settlementsByType: Record<SettlementType, number>;
 }
 
+export interface HudSettlementControl {
+    controller: FactionId | null;
+    armyPresent: boolean;
+    claimable: boolean;
+    rejection: SettlementClaimRejection | null;
+}
+
+export interface HudSettlementEconomy {
+    developmentLevel: number;
+    baseYield: number;
+    developmentBonus: number;
+    potentialYield: number;
+    currentOutput: number;
+}
+
 export interface HudSettlementContext {
     riverAccess: boolean;
     passAccess: boolean;
     approaches: number;
+    control: HudSettlementControl;
+    economy: HudSettlementEconomy;
+}
+
+export interface HudCompositionUnit {
+    unitType: UnitTypeId;
+    name: string;
+    role: string;
+    quantity: number;
+}
+
+export interface HudArmyComposition {
+    armyId: string;
+    totalUnits: number;
+    units: readonly HudCompositionUnit[];
+}
+
+export interface HudRecruitmentOption {
+    unitType: UnitTypeId;
+    name: string;
+    role: string;
+    cost: number;
+    affordable: boolean;
+    selected: boolean;
+}
+
+export interface HudRecruitmentState {
+    status: 'available' | 'unavailable';
+    reason: RecruitmentUnavailableReason | null;
+    controller: FactionId | null;
+    supplies: number;
+    options: readonly HudRecruitmentOption[];
+    selectedUnitType: UnitTypeId | null;
+    canConfirm: boolean;
 }
 
 export type TooltipRouteTone =
@@ -56,6 +115,8 @@ export interface HudState {
     armyNextStepCost: number | null;
     armyRemainingRouteCost: number | null;
     routeStatus: string;
+    composition: HudArmyComposition;
+    recruitment: HudRecruitmentState;
 }
 
 export interface HudCallbacks {
@@ -65,4 +126,7 @@ export interface HudCallbacks {
     onZoomIn: () => void;
     onZoomOut: () => void;
     onResetView: () => void;
+    onClaimSettlement: () => void;
+    onSelectRecruitmentUnit: (unitType: UnitTypeId) => void;
+    onConfirmRecruitment: () => void;
 }
