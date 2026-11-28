@@ -14,6 +14,8 @@ export interface TopBarState {
     lastSuppliesEarned: number | null;
     settlementCount: number;
     armyCount: number;
+    visibleTileCount: number;
+    knownTileCount: number;
 }
 
 /** Campaign banner: identity, round, supplies and the world counters. */
@@ -25,6 +27,8 @@ export class TopBar {
     private readonly lastEarnedValue: Phaser.GameObjects.Text;
     private readonly settlementValue: Phaser.GameObjects.Text;
     private readonly armyValue: Phaser.GameObjects.Text;
+    private readonly visibleValue: Phaser.GameObjects.Text;
+    private readonly knownValue: Phaser.GameObjects.Text;
 
     constructor(scene: Phaser.Scene) {
         this.root = scene.add
@@ -106,6 +110,54 @@ export class TopBar {
                 letterSpacing: 0.6
             }
         );
+        const visibleLabel = createUiText(
+            scene,
+            196,
+            35,
+            'VISIBLE',
+            {
+                size: 7,
+                font: 'body',
+                color: TEXT.muted,
+                letterSpacing: 1.2
+            }
+        );
+        this.visibleValue = createUiText(
+            scene,
+            196,
+            17,
+            '0',
+            {
+                size: 13,
+                font: 'display',
+                color: TEXT.primary,
+                letterSpacing: 0.6
+            }
+        );
+        const knownLabel = createUiText(
+            scene,
+            300,
+            35,
+            'KNOWN',
+            {
+                size: 7,
+                font: 'body',
+                color: TEXT.muted,
+                letterSpacing: 1.2
+            }
+        );
+        this.knownValue = createUiText(
+            scene,
+            300,
+            17,
+            '0',
+            {
+                size: 13,
+                font: 'display',
+                color: TEXT.primary,
+                letterSpacing: 0.6
+            }
+        );
         const lastEarnedLabel = createUiText(
             scene,
             704,
@@ -184,6 +236,10 @@ export class TopBar {
             brandSub,
             roundLabel,
             this.roundValue,
+            visibleLabel,
+            this.visibleValue,
+            knownLabel,
+            this.knownValue,
             suppliesLabel,
             this.suppliesValue,
             lastEarnedLabel,
@@ -209,6 +265,8 @@ export class TopBar {
         }
         this.settlementValue.setText(String(state.settlementCount));
         this.armyValue.setText(String(state.armyCount));
+        this.visibleValue.setText(String(state.visibleTileCount));
+        this.knownValue.setText(String(state.knownTileCount));
     }
 
     getRenderables(): Phaser.GameObjects.GameObject[] {
@@ -246,6 +304,7 @@ export class TopBar {
         graphics.fillRect(485, 47, 54, 1);
 
         graphics.lineStyle(1, COLORS.lineSoft, 0.9);
+        graphics.lineBetween(278, 16, 278, 44);
         graphics.lineBetween(794, 16, 794, 44);
         graphics.lineBetween(906, 16, 906, 44);
 

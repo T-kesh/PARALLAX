@@ -19,6 +19,8 @@ export interface HudWorldSummary {
     lastSuppliesEarned: number | null;
     settlementCount: number;
     armyCount: number;
+    visibleTileCount: number;
+    knownTileCount: number;
     settlementsByRegion: Record<Region, number>;
     settlementsByType: Record<SettlementType, number>;
 }

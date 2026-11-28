@@ -55,7 +55,9 @@ export class Hud {
             supplies: state.world.supplies,
             lastSuppliesEarned: state.world.lastSuppliesEarned,
             settlementCount: state.world.settlementCount,
-            armyCount: state.world.armyCount
+            armyCount: state.world.armyCount,
+            visibleTileCount: state.world.visibleTileCount,
+            knownTileCount: state.world.knownTileCount
         });
         this.commandBar.update({
             army: state.army,

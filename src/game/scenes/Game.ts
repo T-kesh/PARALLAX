@@ -43,6 +43,7 @@ import {
     createArmy,
     type Army
 } from '../../world/ArmyMovement.ts';
+import { ArmyVisibility } from '../../world/ArmyVisibility.ts';
 import { SettlementRenderer } from '../presentation/SettlementRenderer.ts';
 import { ArmyMarkerView } from '../presentation/ArmyMarkerView.ts';
 import { MapOverlays } from '../presentation/MapOverlays.ts';
@@ -100,6 +101,7 @@ export class Game extends Scene {
     private artRandom!: SeededRandom;
     private army!: Army;
     private movementController!: ArmyMovementController<MapTile>;
+    private armyVisibility!: ArmyVisibility;
     private routeOrigin: MapTile | null = null;
     private selectedTile: MapTile | null = null;
     private selectedSettlement: StrategicLocation | null = null;
@@ -226,6 +228,11 @@ export class Game extends Scene {
             this.settlementControl.getControllers()
         );
         this.createArmyMarker();
+        this.armyVisibility = new ArmyVisibility('player', {
+            width: world.width,
+            height: world.height
+        });
+        this.refreshVisibility();
         this.armyComposition = createInitialArmyComposition(this.army.id);
         this.roundLifecycle = createLocalRoundLifecycle(
             this.movementController,
@@ -1432,6 +1439,8 @@ export class Game extends Scene {
                     }
 
                     this.armyAnimating = false;
+                    // The logical step has committed; reveal the new position.
+                    this.refreshVisibility();
                     const stepResult = completion.stepResult;
                     const positionTile = this.hexGrid.get(
                         this.army.position.col,
@@ -1683,6 +1692,21 @@ export class Game extends Scene {
         this.hud.update(this.buildHudState());
     }
 
+    /**
+     * Observation is driven only by the army's authoritative position and is
+     * separate from HUD refreshes, selection changes and round transitions.
+     */
+    private refreshVisibility() {
+        if (!this.armyVisibility || !this.army) {
+            return;
+        }
+
+        this.armyVisibility.observe(
+            this.army.position,
+            [...this.locationsByCoordinate.values()]
+        );
+    }
+
     /** Cost of the hex the army will enter next, pending or ordered. */
     private nextStepCost(): number | null {
         const pendingStep = this.movementController.pendingStep;
@@ -1817,6 +1841,10 @@ export class Game extends Scene {
                 this.roundLifecycle.lastResolution?.suppliesEarned ?? null,
             settlementCount: this.locationsByCoordinate.size,
             armyCount: 1,
+            visibleTileCount:
+                this.armyVisibility?.visibility.getVisibleTileCount() ?? 0,
+            knownTileCount:
+                this.armyVisibility?.visibility.getKnownTileCount() ?? 0,
             settlementsByRegion,
             settlementsByType
         };
