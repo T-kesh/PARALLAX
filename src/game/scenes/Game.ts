@@ -2,13 +2,9 @@ import * as Phaser from 'phaser';
 import { Scene } from 'phaser';
 import {
     WorldGenerator,
-    type Region,
     type WorldTile
 } from '../../world/WorldGenerator.ts';
-import type {
-    SettlementType,
-    StrategicLocation
-} from '../../world/StrategicLocations.ts';
+import type { StrategicLocation } from '../../world/StrategicLocations.ts';
 import {
     ArmyComposition,
     createInitialArmyComposition
@@ -44,9 +40,13 @@ import {
     type Army
 } from '../../world/ArmyMovement.ts';
 import { ArmyVisibility } from '../../world/ArmyVisibility.ts';
+import type { TileVisibilityState } from '../../world/Visibility.ts';
+import { summarizeKnownSettlements } from '../../world/SettlementKnowledge.ts';
 import { SettlementRenderer } from '../presentation/SettlementRenderer.ts';
 import { ArmyMarkerView } from '../presentation/ArmyMarkerView.ts';
 import { MapOverlays } from '../presentation/MapOverlays.ts';
+import { FogOfWarRenderer } from '../presentation/FogOfWarRenderer.ts';
+import { visibilityPresentation } from '../presentation/VisibilityPresentation.ts';
 import { describeArmyStatus } from '../ui/ArmyStatus.ts';
 import {
     Hud,
@@ -94,6 +94,7 @@ export class Game extends Scene {
     private hexGrid!: HexGrid<MapTile>;
     private overlays!: MapOverlays;
     private settlementRenderer!: SettlementRenderer;
+    private fogOfWar!: FogOfWarRenderer;
     private armyView!: ArmyMarkerView;
     private hud!: Hud;
     private uiCamera!: Phaser.Cameras.Scene2D.Camera;
@@ -102,7 +103,6 @@ export class Game extends Scene {
     private army!: Army;
     private movementController!: ArmyMovementController<MapTile>;
     private armyVisibility!: ArmyVisibility;
-    private routeOrigin: MapTile | null = null;
     private selectedTile: MapTile | null = null;
     private selectedSettlement: StrategicLocation | null = null;
     private hoveredTile: MapTile | null = null;
@@ -134,7 +134,6 @@ export class Game extends Scene {
         this.roundLifecycle?.reset();
         this.armyAnimating = false;
         this.armySelected = false;
-        this.routeOrigin = null;
         this.selectedTile = null;
         this.selectedSettlement = null;
         this.hoveredTile = null;
@@ -232,6 +231,7 @@ export class Game extends Scene {
             width: world.width,
             height: world.height
         });
+        this.fogOfWar = new FogOfWarRenderer(this, this.hexSize);
         this.refreshVisibility();
         this.armyComposition = createInitialArmyComposition(this.army.id);
         this.roundLifecycle = createLocalRoundLifecycle(
@@ -243,7 +243,8 @@ export class Game extends Scene {
             terrainImage,
             ...this.overlays.getRenderables(),
             ...this.settlementRenderer.getRenderables(),
-            this.armyView.container
+            this.armyView.container,
+            ...this.fogOfWar.getRenderables()
         ];
 
         const terrainCounts: Record<string, number> = {};
@@ -1153,6 +1154,16 @@ export class Game extends Scene {
     }
 
     private selectTile(tile: MapTile) {
+        if (!this.isCurrentlyVisible(tile)) {
+            this.selectedTile = null;
+            this.selectedSettlement = null;
+            this.clearRecruitmentSelection();
+            this.overlays.clearSelection();
+            this.settlementRenderer.setSelection(null);
+            this.refreshHud();
+            return;
+        }
+
         const previousSettlementId = this.selectedSettlement?.id ?? null;
 
         this.selectedTile = tile;
@@ -1187,22 +1198,26 @@ export class Game extends Scene {
         }
 
         if (this.armySelected) {
+            const destinationVisible = this.isCurrentlyVisible(tile);
             const result = this.movementController.requestOrder(tile);
 
             if (result.status === 'queued') {
                 this.clearRecruitmentSelection();
-                this.routeStatus =
-                    `Replacement order queued for ${tile.col}, ${tile.row}.`;
+                this.routeStatus = destinationVisible
+                    ? `Replacement order queued for ${tile.col}, ${tile.row}.`
+                    : 'Replacement order queued beyond current observation.';
                 this.drawArmyOrder();
                 this.selectTile(tile);
                 return;
             }
 
             if (result.status !== 'found') {
-                this.routeStatus = `Army order rejected: ${result.status}. ` +
-                    (this.army.movementOrder
-                        ? 'The previous order remains active.'
-                        : 'The army holds its current position.');
+                this.routeStatus = destinationVisible
+                    ? `Army order rejected: ${result.status}. ` +
+                        (this.army.movementOrder
+                            ? 'The previous order remains active.'
+                            : 'The army holds its current position.')
+                    : 'Movement order could not be issued beyond current observation.';
                 this.selectTile(tile);
                 return;
             }
@@ -1210,48 +1225,13 @@ export class Game extends Scene {
             this.clearRecruitmentSelection();
             this.drawArmyOrder();
             this.routeStatus = this.army.movementOrder
-                ? `Army ordered to ${tile.col}, ${tile.row}.`
+                ? destinationVisible
+                    ? `Army ordered to ${tile.col}, ${tile.row}.`
+                    : 'Army ordered into territory beyond current observation.'
                 : 'Army is already at that destination.';
             this.selectTile(tile);
             this.advanceArmyOrder();
             return;
-        }
-
-        if (!import.meta.env.DEV) {
-            this.selectTile(tile);
-            return;
-        }
-
-        if (!this.routeOrigin) {
-            const originCheck = findHexPath(this.hexGrid, tile, tile);
-
-            if (originCheck.status !== 'found') {
-                this.routeStatus = 'Route origin must be traversable.';
-                this.selectTile(tile);
-                return;
-            }
-
-            this.routeOrigin = tile;
-            this.overlays.clearRoutePreview();
-            this.routeStatus =
-                `Route origin: ${tile.col}, ${tile.row}. ` +
-                'Click a destination; Esc resets the origin.';
-            this.selectTile(tile);
-            return;
-        }
-
-        this.overlays.clearRoutePreview();
-        const result = findHexPath(this.hexGrid, this.routeOrigin, tile);
-
-        if (result.status === 'found') {
-            this.overlays.drawRoutePreview(result.route, this.hexSize);
-            this.routeStatus =
-                `Route: ${result.stepCount} steps, ` +
-                `cost ${result.totalMovementCost.toFixed(2)}. ` +
-                'Click another destination or press Esc.';
-        } else {
-            this.routeStatus = `No route: ${result.status}. ` +
-                'Click another destination or press Esc.';
         }
 
         this.selectTile(tile);
@@ -1264,7 +1244,7 @@ export class Game extends Scene {
 
         this.selectedArmyId = this.army.id;
         this.armySelected = true;
-        this.clearRoutePreview();
+        this.clearHoverRoute();
         this.routeStatus = 'Army selected.';
         this.drawArmyMarker();
         this.drawArmyOrder();
@@ -1280,10 +1260,8 @@ export class Game extends Scene {
         }
     }
 
-    private clearRoutePreview() {
-        this.routeOrigin = null;
+    private clearHoverRoute() {
         this.hoverRoutePreview = null;
-        this.overlays.clearRoutePreview();
         this.overlays.clearHoverPath();
     }
 
@@ -1303,13 +1281,6 @@ export class Game extends Scene {
     private handleEscape() {
         if (this.army.movementOrder !== null || this.armyAnimating) {
             this.cancelArmyCommand();
-            return;
-        }
-
-        if (this.routeOrigin) {
-            this.clearRoutePreview();
-            this.routeStatus = 'Route preview cleared.';
-            this.refreshHud();
             return;
         }
 
@@ -1397,11 +1368,11 @@ export class Game extends Scene {
                     ...order.remainingRoute
                 ]
                 : [];
-        const route = coordinates
+        const route = this.visibleRoutePrefix(coordinates
             .map(coordinate =>
                 this.hexGrid.get(coordinate.col, coordinate.row)
             )
-            .filter((tile): tile is MapTile => tile !== undefined);
+            .filter((tile): tile is MapTile => tile !== undefined));
 
         this.overlays.drawOrder(route, this.hexSize, pendingStep !== null);
     }
@@ -1705,6 +1676,35 @@ export class Game extends Scene {
             this.army.position,
             [...this.locationsByCoordinate.values()]
         );
+        this.settlementRenderer?.setVisibility((col, row) =>
+            this.armyVisibility.visibility.getState({ col, row })
+        );
+        this.fogOfWar?.render(this.tiles, tile =>
+            this.armyVisibility.visibility.getState(tile)
+        );
+    }
+
+    private visibilityState(tile: Pick<MapTile, 'col' | 'row'>): TileVisibilityState {
+        return this.armyVisibility?.visibility.getState(tile) ?? 'unknown';
+    }
+
+    private isCurrentlyVisible(tile: Pick<MapTile, 'col' | 'row'>): boolean {
+        return visibilityPresentation(this.visibilityState(tile))
+            .showLiveInformation;
+    }
+
+    private visibleRoutePrefix(route: readonly MapTile[]): MapTile[] {
+        const visible: MapTile[] = [];
+
+        for (const tile of route) {
+            if (!visibilityPresentation(this.visibilityState(tile))
+                .showRouteInformation) {
+                break;
+            }
+            visible.push(tile);
+        }
+
+        return visible;
     }
 
     /** Cost of the hex the army will enter next, pending or ordered. */
@@ -1812,26 +1812,11 @@ export class Game extends Scene {
     }
 
     private buildWorldSummary(): HudWorldSummary {
-        const settlementsByRegion: Record<Region, number> = {
-            'Western homeland': 0,
-            'Neutral frontier': 0,
-            'Eastern homeland': 0
-        };
-        const settlementsByType: Record<SettlementType, number> = {
-            Hamlet: 0,
-            Village: 0,
-            Town: 0
-        };
-
-        for (const location of this.locationsByCoordinate.values()) {
-            const tile = this.hexGrid.get(location.col, location.row);
-
-            if (tile) {
-                settlementsByRegion[tile.region]++;
-            }
-
-            settlementsByType[location.settlementType]++;
-        }
+        const settlementSummary = summarizeKnownSettlements(
+            [...this.locationsByCoordinate.values()],
+            this.armyVisibility.visibility,
+            location => this.hexGrid.get(location.col, location.row)?.region ?? null
+        );
 
         return {
             round: this.roundLifecycle.round,
@@ -1839,14 +1824,14 @@ export class Game extends Scene {
             supplies: this.suppliesEconomy.getSupplies('player'),
             lastSuppliesEarned:
                 this.roundLifecycle.lastResolution?.suppliesEarned ?? null,
-            settlementCount: this.locationsByCoordinate.size,
+            settlementCount: settlementSummary.count,
             armyCount: 1,
             visibleTileCount:
                 this.armyVisibility?.visibility.getVisibleTileCount() ?? 0,
             knownTileCount:
                 this.armyVisibility?.visibility.getKnownTileCount() ?? 0,
-            settlementsByRegion,
-            settlementsByType
+            settlementsByRegion: { ...settlementSummary.byRegion },
+            settlementsByType: { ...settlementSummary.byType }
         };
     }
 
@@ -2168,6 +2153,28 @@ export class Game extends Scene {
             return;
         }
 
+        const visibility = this.visibilityState(tile);
+        if (!visibilityPresentation(visibility).showLiveInformation) {
+            this.hoveredTile = tile;
+            this.hoveredSettlement = null;
+            this.hoverRoutePreview = null;
+            this.settlementRenderer.setHovered(null);
+            this.overlays.clearHoverTile();
+            this.overlays.clearHoverPath();
+            this.hud.showTooltip(
+                visibility === 'unknown'
+                    ? 'Unexplored Territory'
+                    : 'Charted Territory',
+                `${formatCoordinates(tile.col, tile.row)}\n` +
+                    (visibility === 'unknown'
+                        ? 'No survey information is available.'
+                        : 'Previously surveyed; no current intelligence.'),
+                pointer.x,
+                pointer.y
+            );
+            return;
+        }
+
         const tileChanged = !this.hoveredTile ||
             this.hoveredTile.col !== tile.col ||
             this.hoveredTile.row !== tile.row;
@@ -2215,6 +2222,8 @@ export class Game extends Scene {
         if (
             !this.armySelected ||
             this.armyAnimating ||
+            !visibilityPresentation(this.visibilityState(tile))
+                .showRouteInformation ||
             (tile.col === this.army.position.col &&
                 tile.row === this.army.position.row)
         ) {
@@ -2227,6 +2236,15 @@ export class Game extends Scene {
 
         if (result.status !== 'found') {
             this.hoverRoutePreview = { status: 'unreachable' };
+            this.overlays.clearHoverPath();
+            return;
+        }
+
+        if (result.route.some(routeTile =>
+            !visibilityPresentation(this.visibilityState(routeTile))
+                .showRouteInformation
+        )) {
+            this.hoverRoutePreview = null;
             this.overlays.clearHoverPath();
             return;
         }
@@ -2396,7 +2414,6 @@ export class Game extends Scene {
         this.animationEpoch++;
         this.armyAnimating = false;
         this.armySelected = false;
-        this.routeOrigin = null;
         this.selectedTile = null;
         this.selectedSettlement = null;
         this.hoveredTile = null;
@@ -2414,6 +2431,7 @@ export class Game extends Scene {
         this.hud?.destroy();
         this.overlays?.destroy();
         this.settlementRenderer?.destroy();
+        this.fogOfWar?.destroy();
         this.armyView?.destroy();
         if (this.uiCamera) {
             this.cameras.remove(this.uiCamera);

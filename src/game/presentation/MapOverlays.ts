@@ -10,14 +10,12 @@ export interface OverlayTile {
 
 export class MapOverlays {
     private readonly selectionGraphics: Phaser.GameObjects.Graphics;
-    private readonly routePreviewGraphics: Phaser.GameObjects.Graphics;
     private readonly orderGraphics: Phaser.GameObjects.Graphics;
     private readonly hoverPathGraphics: Phaser.GameObjects.Graphics;
     private readonly hoverTileGraphics: Phaser.GameObjects.Graphics;
 
     constructor(scene: Phaser.Scene) {
         this.hoverTileGraphics = scene.add.graphics().setDepth(DEPTH.hoverTile);
-        this.routePreviewGraphics = scene.add.graphics().setDepth(DEPTH.routePreview);
         this.hoverPathGraphics = scene.add.graphics().setDepth(DEPTH.hoverPath);
         this.orderGraphics = scene.add.graphics().setDepth(DEPTH.armyOrder);
         this.selectionGraphics = scene.add.graphics().setDepth(DEPTH.selection);
@@ -80,40 +78,6 @@ export class MapOverlays {
 
     clearSelection(): void {
         this.selectionGraphics.clear();
-    }
-
-    drawRoutePreview(route: readonly OverlayTile[], radius: number): void {
-        this.routePreviewGraphics.clear();
-
-        if (route.length < 2) {
-            return;
-        }
-
-        this.drawDashedPath(
-            this.routePreviewGraphics,
-            route,
-            COLORS.brass,
-            3.2,
-            6,
-            4,
-            0.9
-        );
-        this.drawPathDots(
-            this.routePreviewGraphics,
-            route,
-            COLORS.brass,
-            2.4
-        );
-        this.drawDestination(
-            this.routePreviewGraphics,
-            route[route.length - 1],
-            COLORS.brass,
-            radius
-        );
-    }
-
-    clearRoutePreview(): void {
-        this.routePreviewGraphics.clear();
     }
 
     drawOrder(
@@ -283,7 +247,6 @@ export class MapOverlays {
 
     destroy(): void {
         this.selectionGraphics.destroy();
-        this.routePreviewGraphics.destroy();
         this.orderGraphics.destroy();
         this.hoverPathGraphics.destroy();
         this.hoverTileGraphics.destroy();
@@ -292,34 +255,10 @@ export class MapOverlays {
     getRenderables(): Phaser.GameObjects.GameObject[] {
         return [
             this.selectionGraphics,
-            this.routePreviewGraphics,
             this.orderGraphics,
             this.hoverPathGraphics,
             this.hoverTileGraphics
         ];
-    }
-
-    private drawDashedPath(
-        graphics: Phaser.GameObjects.Graphics,
-        route: readonly OverlayTile[],
-        color: number,
-        width: number,
-        dash: number,
-        gap: number,
-        alpha: number
-    ): void {
-        for (let index = 1; index < route.length; index++) {
-            this.drawDashedSegment(
-                graphics,
-                route[index - 1],
-                route[index],
-                color,
-                width,
-                dash,
-                gap,
-                alpha
-            );
-        }
     }
 
     private drawDashedSegment(

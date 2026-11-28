@@ -3,6 +3,7 @@ import type { SettlementType, StrategicLocation } from '../../world/StrategicLoc
 import type { WorldTile } from '../../world/WorldGenerator.ts';
 import { SeededRandom } from '../../world/SeededRandom.ts';
 import type { FactionId } from '../../world/SettlementControl.ts';
+import type { TileVisibilityState } from '../../world/Visibility.ts';
 import {
     COLORS,
     DEPTH,
@@ -49,6 +50,8 @@ export class SettlementRenderer {
     private controllers: ReadonlyMap<string, FactionId | null> = new Map();
     private selected: StrategicLocation | null = null;
     private hovered: StrategicLocation | null = null;
+    private getVisibility: (col: number, row: number) => TileVisibilityState =
+        () => 'visible';
 
     constructor(
         scene: Phaser.Scene,
@@ -69,7 +72,7 @@ export class SettlementRenderer {
         for (const location of locations) {
             const tile = this.getTile(location.col, location.row);
 
-            if (tile) {
+            if (tile && this.getVisibility(location.col, location.row) !== 'unknown') {
                 this.drawSettlement(location, tile);
             }
         }
@@ -86,6 +89,17 @@ export class SettlementRenderer {
     setControl(controllers: ReadonlyMap<string, FactionId | null>): void {
         this.controllers = controllers;
         this.drawControl();
+    }
+
+    /**
+     * Remembered base art may remain outside sight, while selection and live
+     * control markers are rendered only for currently visible settlements.
+     */
+    setVisibility(
+        getVisibility: (col: number, row: number) => TileVisibilityState
+    ): void {
+        this.getVisibility = getVisibility;
+        this.render(this.locations);
     }
 
     setSelection(location: StrategicLocation | null): void {
@@ -120,6 +134,10 @@ export class SettlementRenderer {
         this.control.clear();
 
         for (const location of this.locations) {
+            if (this.getVisibility(location.col, location.row) !== 'visible') {
+                continue;
+            }
+
             const controller = this.controllers.get(location.id);
 
             if (!controller) {
@@ -828,13 +846,21 @@ export class SettlementRenderer {
     private drawState(): void {
         this.state.clear();
 
-        if (this.selected) {
+        if (this.selected && this.isVisible(this.selected)) {
             this.drawStateRing(this.selected, true);
         }
 
-        if (this.hovered && !sameLocation(this.hovered, this.selected)) {
+        if (
+            this.hovered &&
+            this.isVisible(this.hovered) &&
+            !sameLocation(this.hovered, this.selected)
+        ) {
             this.drawStateRing(this.hovered, false);
         }
+    }
+
+    private isVisible(location: StrategicLocation): boolean {
+        return this.getVisibility(location.col, location.row) === 'visible';
     }
 
     private drawStateRing(
