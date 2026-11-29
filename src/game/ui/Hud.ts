@@ -1,4 +1,5 @@
 import type * as Phaser from 'phaser';
+import { BattlePanel } from './BattlePanel.ts';
 import { CommandBar } from './CommandBar.ts';
 import { Inspector } from './Inspector.ts';
 import { MapControls } from './MapControls.ts';
@@ -33,6 +34,7 @@ export type {
  * dossier inspector, command deck, tooltip and notices render independently.
  */
 export class Hud {
+    private readonly battlePanel: BattlePanel;
     private readonly topBar: TopBar;
     private readonly inspector: Inspector;
     private readonly commandBar: CommandBar;
@@ -47,9 +49,11 @@ export class Hud {
         this.mapControls = new MapControls(scene, callbacks);
         this.tooltip = new Tooltip(scene);
         this.notice = new Notice(scene);
+        this.battlePanel = new BattlePanel(scene, callbacks.onBattleStance, callbacks.onRematch);
     }
 
     update(state: HudState): void {
+        this.battlePanel.render(state.battle);
         this.topBar.update({
             round: state.world.round,
             supplies: state.world.supplies,
@@ -95,7 +99,7 @@ export class Hud {
      * and must never fall through to world picking or zoom.
      */
     isPointerOverUi(x: number, y: number): boolean {
-        if (this.mapControls.contains(x, y)) {
+        if (this.battlePanel.blocksMap(x, y) || this.mapControls.contains(x, y)) {
             return true;
         }
 
@@ -112,6 +116,7 @@ export class Hud {
         this.mapControls.destroy();
         this.tooltip.destroy();
         this.notice.destroy();
+        this.battlePanel.root.destroy(true);
     }
 
     getRenderables(): Phaser.GameObjects.GameObject[] {
@@ -121,7 +126,8 @@ export class Hud {
             ...this.commandBar.getRenderables(),
             ...this.mapControls.getRenderables(),
             ...this.tooltip.getRenderables(),
-            ...this.notice.getRenderables()
+            ...this.notice.getRenderables(),
+            this.battlePanel.root
         ];
     }
 }

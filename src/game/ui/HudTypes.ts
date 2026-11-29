@@ -15,6 +15,8 @@ import type {
     WorldTile
 } from '../../world/WorldGenerator.ts';
 import type { RegionalKnowledge } from '../../world/RegionalKnowledge.ts';
+import type { BattleHudState } from './BattlePanel.ts';
+import type { BattleStance } from '../../world/Battle.ts';
 
 export interface HudWorldSummary {
     round: number;
@@ -110,6 +112,7 @@ export type HudRoutePreview =
     };
 
 export interface HudState {
+    battle: BattleHudState;
     world: HudWorldSummary;
     tile: WorldTile | null;
     settlement: StrategicLocation | null;
@@ -127,6 +130,8 @@ export interface HudState {
 }
 
 export interface HudCallbacks {
+    onBattleStance: (encounterId: number, stance: BattleStance) => void;
+    onRematch: () => void;
     onEndTurn: () => void;
     onCancelOrder: () => void;
     onCenterArmy: () => void;

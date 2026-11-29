@@ -14,6 +14,7 @@ export type RoundPhase =
     | 'end-turn-requested'
     | 'waiting-for-movement-step'
     | 'resolving'
+    | 'opponent'
     | 'beginning-next-round';
 
 export interface RoundResolutionResult {
@@ -49,6 +50,7 @@ export interface RoundLifecycleDelegate {
 export interface RoundLifecycleOptions {
     initialRound?: number;
     onPhaseChange?: (phase: RoundPhase, round: number) => void;
+    runOpponentTurn?: () => void;
 }
 
 /**
@@ -60,6 +62,7 @@ export class RoundLifecycle {
     private readonly initialRound: number;
     private readonly delegate: RoundLifecycleDelegate;
     private readonly onPhaseChange?: (phase: RoundPhase, round: number) => void;
+    private readonly runOpponentTurn?: () => void;
     private _round: number;
     private _phase: RoundPhase = 'planning';
     private _lastResolution: RoundResolutionResult | null = null;
@@ -78,6 +81,7 @@ export class RoundLifecycle {
         this.initialRound = initialRound;
         this._round = initialRound;
         this.onPhaseChange = options.onPhaseChange;
+        this.runOpponentTurn = options.runOpponentTurn;
     }
 
     get round(): number {
@@ -166,6 +170,11 @@ export class RoundLifecycle {
 
         if (replenishMovement) {
             this.delegate.requestMovementEndTurn();
+        }
+
+        if (this.runOpponentTurn) {
+            this.setPhase('opponent');
+            this.runOpponentTurn();
         }
 
         const nextRound = resolvedRound + 1;

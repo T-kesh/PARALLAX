@@ -11,7 +11,10 @@ export class ArmyMarkerView {
     private readonly flagTween: Phaser.Tweens.Tween;
     private readonly selectionTween: Phaser.Tweens.Tween;
 
-    constructor(scene: Phaser.Scene, army: Army, x: number, y: number) {
+    constructor(
+        scene: Phaser.Scene, army: Army, x: number, y: number,
+        private readonly isRival = false
+    ) {
         this.container = scene.add.container(x, y).setDepth(DEPTH.army);
         this.selection = scene.add.graphics();
         this.base = scene.add.graphics();
@@ -116,7 +119,7 @@ export class ArmyMarkerView {
         this.base.closePath();
         this.base.fillPath();
 
-        this.drawMovementTrack(army);
+        if (!this.isRival) this.drawMovementTrack(army);
 
         if (animating) {
             this.base.lineStyle(1, COLORS.verdigris, 0.55);
@@ -178,7 +181,9 @@ export class ArmyMarkerView {
 
     private drawFlag(selected: boolean): void {
         this.flag.clear();
-        this.flag.fillStyle(selected ? COLORS.oxbloodBright : COLORS.oxblood, 1);
+        const flagColor = this.isRival ? COLORS.ochre :
+            selected ? COLORS.oxbloodBright : COLORS.oxblood;
+        this.flag.fillStyle(flagColor, 1);
         this.flag.beginPath();
         this.flag.moveTo(0, 0);
         this.flag.lineTo(12, 1.5);

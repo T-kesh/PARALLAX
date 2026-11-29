@@ -158,6 +158,26 @@ export class ArmyComposition {
         });
     }
 
+    /** Validate the entire casualty list before removing any units. */
+    applyCasualties(losses: readonly ArmyUnitCount[]): void {
+        const remaining = new Map(this.quantities);
+        for (const { unitType, quantity } of losses) {
+            const current = remaining.get(unitType) ?? 0;
+            if (!isValidQuantity(quantity) || quantity > current) {
+                throw new Error(`Invalid casualties for ${unitType}: ${quantity}.`);
+            }
+            if (quantity === current) {
+                remaining.delete(unitType);
+            } else {
+                remaining.set(unitType, current - quantity);
+            }
+        }
+        this.quantities.clear();
+        for (const [unitType, quantity] of remaining) {
+            this.quantities.set(unitType, quantity);
+        }
+    }
+
     /**
      * Adds units atomically. Every invalid request returns a rejection without
      * touching composition state.

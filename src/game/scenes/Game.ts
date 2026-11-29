@@ -26,6 +26,9 @@ import {
     type SettlementClaimArmyContext
 } from '../../world/SettlementControl.ts';
 import { SuppliesEconomy } from '../../world/SuppliesEconomy.ts';
+import { RivalScenario } from '../../world/RivalScenario.ts';
+import type { BattleStance } from '../../world/Battle.ts';
+import type { BattleHudState } from '../ui/BattlePanel.ts';
 import {
     RoundLifecycle,
     createLocalRoundLifecycle,
@@ -103,6 +106,8 @@ export class Game extends Scene {
     private fogOfWar!: FogOfWarRenderer;
     private regionDebug!: RegionDebugRenderer;
     private armyView!: ArmyMarkerView;
+    private rivalView!: ArmyMarkerView;
+    private scenario!: RivalScenario<MapTile>;
     private hud!: Hud;
     private uiCamera!: Phaser.Cameras.Scene2D.Camera;
     private mapRenderables: Phaser.GameObjects.GameObject[] = [];
@@ -240,17 +245,29 @@ export class Game extends Scene {
             this.settlementControl.getControllers()
         );
         this.createArmyMarker();
+        this.armyComposition = createInitialArmyComposition(this.army.id);
+        this.scenario = new RivalScenario(
+            this.hexGrid, world.locations, this.movementController, this.armyComposition
+        );
+        const rival = this.scenario.rival;
+        const rivalStart = this.hexGrid.get(rival.position.col, rival.position.row)!;
+        this.rivalView = new ArmyMarkerView(this, rival, rivalStart.x, rivalStart.y, true);
         this.armyVisibility = new ArmyVisibility('player', {
             width: world.width,
             height: world.height
         });
         this.fogOfWar = new FogOfWarRenderer(this, this.hexSize);
         this.refreshVisibility();
-        this.armyComposition = createInitialArmyComposition(this.army.id);
         this.roundLifecycle = createLocalRoundLifecycle(
             this.movementController,
             this.settlementControl,
-            this.suppliesEconomy
+            this.suppliesEconomy,
+            {
+                runOpponentTurn: () => {
+                    this.scenario.takeOpponentTurn();
+                    this.updateArmyMarkers();
+                }
+            }
         );
         this.mapRenderables = [
             terrainImage,
@@ -258,6 +275,7 @@ export class Game extends Scene {
             ...this.overlays.getRenderables(),
             ...this.settlementRenderer.getRenderables(),
             this.armyView.container,
+            this.rivalView.container,
             ...this.fogOfWar.getRenderables()
         ];
 
@@ -1203,6 +1221,7 @@ export class Game extends Scene {
     }
 
     private handleTileClick(tile: MapTile) {
+        if (this.campaignInputLocked()) return;
         if (
             tile.col === this.army.position.col &&
             tile.row === this.army.position.row
@@ -1284,6 +1303,7 @@ export class Game extends Scene {
     }
 
     private cancelArmyCommand() {
+        if (this.campaignInputLocked()) return;
         this.movementController.cancelOrder();
         this.armyAnimating = false;
         this.drawArmyOrder();
@@ -1293,6 +1313,7 @@ export class Game extends Scene {
     }
 
     private handleEscape() {
+        if (this.campaignInputLocked()) return;
         if (this.army.movementOrder !== null || this.armyAnimating) {
             this.cancelArmyCommand();
             return;
@@ -1396,7 +1417,15 @@ export class Game extends Scene {
             return;
         }
 
-        const preparation = this.movementController.prepareNextStep();
+        const preparation = this.scenario.preparePlayerStep();
+
+        if (preparation.status === 'encounter') {
+            this.clearRecruitmentSelection();
+            this.clearHover();
+            this.drawArmyOrder();
+            this.refreshHud();
+            return;
+        }
 
         if (preparation.status === 'ready') {
             const step = preparation.step;
@@ -1525,6 +1554,7 @@ export class Game extends Scene {
     }
 
     private handleEndTurn() {
+        if (this.campaignInputLocked()) return;
         // The HUD button, T shortcut and a queued completion can otherwise
         // chain a second resolution from one rapid input burst.
         const now = this.time.now;
@@ -1562,6 +1592,10 @@ export class Game extends Scene {
     }
 
     private applyRoundResolutionFeedback(resolution: RoundResolutionResult) {
+        if (this.scenario.phase === 'encounter') {
+            this.clearRecruitmentSelection();
+            this.clearHover();
+        }
         this.routeStatus =
             `Round ${resolution.resolvedRound} resolved ` +
             `(+${resolution.suppliesEarned} Supplies, ` +
@@ -1588,6 +1622,7 @@ export class Game extends Scene {
     }
 
     private handleRegionDebug() {
+        if (this.campaignInputLocked()) return;
         const visible = this.regionDebug.toggle();
         this.routeStatus = visible
             ? 'Geographical region boundaries shown. Press R to hide.'
@@ -1597,6 +1632,11 @@ export class Game extends Scene {
 
     private createHud() {
         this.hud = new Hud(this, {
+            onBattleStance: (id, stance) => this.resolveEncounter(id, stance),
+            onRematch: () => {
+                const phase = this.scenario.phase;
+                if (phase === 'victory' || phase === 'defeat') this.scene.restart();
+            },
             onEndTurn: () => this.handleEndTurn(),
             onCancelOrder: () => this.cancelArmyCommand(),
             onCenterArmy: () => this.centerOnArmy(),
@@ -1709,6 +1749,74 @@ export class Game extends Scene {
             this.hexGrid,
             tile => this.armyVisibility.visibility.getState(tile)
         );
+        this.updateArmyMarkers();
+    }
+
+    private updateArmyMarkers(): void {
+        const rival = this.scenario.rival;
+        const tile = this.hexGrid.get(rival.position.col, rival.position.row);
+        const visible = this.scenario.rivalAlive && !!tile && this.isCurrentlyVisible(tile);
+        this.rivalView.container.setVisible(visible);
+        if (visible && tile) this.rivalView.setPosition(tile.x, tile.y);
+        this.armyView.container.setVisible(this.armyComposition.totalUnits > 0);
+    }
+
+    private campaignInputLocked(): boolean {
+        const phase = this.scenario.phase;
+        return phase === 'encounter' || phase === 'victory' || phase === 'defeat';
+    }
+
+    private resolveEncounter(id: number, stance: BattleStance): void {
+        const resolution = this.scenario.resolveEncounter(id, stance);
+        if (!resolution) return;
+        this.updateArmyMarkers();
+        this.drawArmyOrder();
+        this.routeStatus = this.battleSummary();
+        this.refreshHud();
+    }
+
+    private battleSummary(): string {
+        const battle = this.scenario.lastBattle;
+        if (!battle) return '';
+        const losses = battle.result.playerLosses.reduce((n, entry) => n + entry.quantity, 0);
+        const rivalLosses = battle.result.rivalLosses.reduce((n, entry) => n + entry.quantity, 0);
+        return `You chose ${battle.playerStance}. Rival chose ${battle.rivalStance}. ` +
+            `Units lost — Army I: ${losses}, rival: ${rivalLosses}.`;
+    }
+
+    private buildBattleState(): BattleHudState {
+        const phase = this.scenario.phase;
+        const objective = this.scenario.objective;
+        const known = this.armyVisibility.visibility.isDiscovered(objective);
+        const location = known ? ` at ${formatCoordinates(objective.col, objective.row)}` : '';
+        const encounter = this.scenario.encounter;
+        if (phase === 'encounter' && encounter) {
+            return {
+                phase, encounterId: encounter.id,
+                message: encounter.attacker === 'player'
+                    ? 'Your march stops at a rival position. Choose a stance to fight.'
+                    : 'The rival intercepted your army. Choose a stance to defend.'
+            };
+        }
+        if (phase === 'victory' || phase === 'defeat') {
+            const outcome = phase === 'victory'
+                ? 'The rival army was defeated and the contested hamlet is secured.'
+                : 'Army I was eliminated. The contested hamlet remains unsecured.';
+            return { phase, message: `${outcome}\n\n${this.battleSummary()}` };
+        }
+        if (phase === 'secure-objective') {
+            return {
+                phase,
+                message: `Rival defeated. March to the hamlet${location} and select Claim Settlement.\n` +
+                    this.battleSummary()
+            };
+        }
+        return {
+            phase: 'march',
+            message: known
+                ? `Defeat the rival and claim the contested hamlet${location}. Look for the gold banner.`
+                : 'Scout north for the contested hamlet. Defeat the rival and claim the site.'
+        };
     }
 
     private visibilityState(tile: Pick<MapTile, 'col' | 'row'>): TileVisibilityState {
@@ -1729,6 +1837,7 @@ export class Game extends Scene {
                 break;
             }
             visible.push(tile);
+            if (this.scenario.rivalOccupies(tile)) break;
         }
 
         return visible;
@@ -1771,6 +1880,7 @@ export class Game extends Scene {
 
         return {
             world: this.buildWorldSummary(),
+            battle: this.buildBattleState(),
             tile: this.selectedTile,
             settlement: this.selectedSettlement,
             settlementContext: settlementTile && this.selectedSettlement
@@ -1876,7 +1986,7 @@ export class Game extends Scene {
             lastSuppliesEarned:
                 this.roundLifecycle.lastResolution?.suppliesEarned ?? null,
             settlementCount: settlementSummary.count,
-            armyCount: 1,
+            armyCount: Number(this.armyComposition.totalUnits > 0),
             visibleTileCount:
                 this.armyVisibility?.visibility.getVisibleTileCount() ?? 0,
             knownTileCount:
@@ -1923,7 +2033,8 @@ export class Game extends Scene {
                 armyPresent:
                     this.army.position.col === settlement.col &&
                     this.army.position.row === settlement.row,
-                claimable: claim.status === 'eligible',
+                claimable: claim.status === 'eligible' &&
+                    !this.isContestedClaimBlocked(settlement),
                 rejection: claim.status === 'rejected' ? claim.reason : null
             },
             economy: {
@@ -1953,6 +2064,7 @@ export class Game extends Scene {
     }
 
     private selectRecruitmentUnit(unitType: UnitTypeId) {
+        if (this.campaignInputLocked()) return;
         if (!getUnitArchetype(unitType)) {
             return;
         }
@@ -1962,6 +2074,7 @@ export class Game extends Scene {
     }
 
     private confirmRecruitment() {
+        if (this.campaignInputLocked()) return;
         if (this.recruitmentConfirmLocked) {
             return;
         }
@@ -2026,6 +2139,9 @@ export class Game extends Scene {
 
     private claimSelectedSettlement() {
         const settlement = this.selectedSettlement;
+        if (this.campaignInputLocked() || (settlement && this.isContestedClaimBlocked(settlement))) {
+            return;
+        }
         const result = this.settlementControl.claim(
             settlement,
             this.claimArmyContext()
@@ -2044,6 +2160,7 @@ export class Game extends Scene {
         );
         this.routeStatus =
             `${settlement?.settlementType ?? 'Settlement'} claimed for the player.`;
+        this.scenario.recordClaim(result.siteId);
         this.hud.showNotice(
             `${settlement?.settlementType ?? 'Settlement'} claimed for the player.`,
             'success'
@@ -2054,6 +2171,10 @@ export class Game extends Scene {
             this.refreshHud();
         }
         this.refreshHoverFeedback();
+    }
+
+    private isContestedClaimBlocked(site: StrategicLocation): boolean {
+        return site.id === this.scenario.objective.id && this.scenario.rivalAlive;
     }
 
     private configureCamera(worldWidth: number, worldHeight: number) {
@@ -2104,6 +2225,7 @@ export class Game extends Scene {
             2.2
         );
         this.armyView.container.setScale(scale);
+        this.rivalView.container.setScale(scale);
     }
 
     private handlePointerDown(pointer: Phaser.Input.Pointer) {
@@ -2226,6 +2348,18 @@ export class Game extends Scene {
             return;
         }
 
+        if (this.scenario.rivalOccupies(tile)) {
+            this.clearHover();
+            this.hud.showTooltip(
+                'Rival army',
+                this.armySelected
+                    ? 'Order Army I here to engage the rival.'
+                    : 'Select Army I to engage the rival.',
+                pointer.x, pointer.y
+            );
+            return;
+        }
+
         const tileChanged = !this.hoveredTile ||
             this.hoveredTile.col !== tile.col ||
             this.hoveredTile.row !== tile.row;
@@ -2293,7 +2427,7 @@ export class Game extends Scene {
 
         if (result.route.some(routeTile =>
             !visibilityPresentation(this.visibilityState(routeTile))
-                .showRouteInformation
+                .showRouteInformation || this.scenario.rivalOccupies(routeTile)
         )) {
             this.hoverRoutePreview = null;
             this.overlays.clearHoverPath();
@@ -2485,6 +2619,7 @@ export class Game extends Scene {
         this.regionDebug?.destroy();
         this.fogOfWar?.destroy();
         this.armyView?.destroy();
+        this.rivalView?.destroy();
         if (this.uiCamera) {
             this.cameras.remove(this.uiCamera);
         }
