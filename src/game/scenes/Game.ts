@@ -42,6 +42,9 @@ import {
 import { ArmyVisibility } from '../../world/ArmyVisibility.ts';
 import type { TileVisibilityState } from '../../world/Visibility.ts';
 import { summarizeKnownSettlements } from '../../world/SettlementKnowledge.ts';
+import { projectRegionalKnowledge } from
+    '../../world/RegionalKnowledge.ts';
+import type { RegionalIdentity } from '../../world/RegionalIdentity.ts';
 import { SettlementRenderer } from '../presentation/SettlementRenderer.ts';
 import { ArmyMarkerView } from '../presentation/ArmyMarkerView.ts';
 import { MapOverlays } from '../presentation/MapOverlays.ts';
@@ -86,6 +89,7 @@ export class Game extends Scene {
 
     private readonly tiles: MapTile[] = [];
     private readonly locationsByCoordinate = new Map<number, StrategicLocation>();
+    private readonly regionalIdentitiesById = new Map<string, RegionalIdentity>();
     private settlementControl!: SettlementControlRegistry;
     private suppliesEconomy!: SuppliesEconomy;
     private armyComposition!: ArmyComposition;
@@ -194,6 +198,10 @@ export class Game extends Scene {
                 this.tileKey(location.col, location.row),
                 location
             );
+        }
+        this.regionalIdentitiesById.clear();
+        for (const identity of world.regionalIdentities) {
+            this.regionalIdentitiesById.set(identity.regionId, identity);
         }
 
         const worldWidth = Math.ceil(
@@ -1771,6 +1779,7 @@ export class Game extends Scene {
                     this.selectedSettlement
                 )
                 : null,
+            regionalContext: this.buildRegionalContext(this.selectedTile),
             army: this.army,
             armyTile,
             armySelected: this.armySelected,
@@ -1793,6 +1802,28 @@ export class Game extends Scene {
                 role: UNIT_ARCHETYPES[unit.unitType].role
             }))
         };
+    }
+
+    private buildRegionalContext(tile: MapTile | null) {
+        if (!tile?.geographicRegionId) {
+            return null;
+        }
+
+        const identity = this.regionalIdentitiesById.get(
+            tile.geographicRegionId
+        );
+
+        if (!identity) {
+            return null;
+        }
+
+        return projectRegionalKnowledge({
+            regionId: tile.geographicRegionId,
+            regionTiles: this.tiles,
+            allTiles: this.tiles,
+            visibility: this.armyVisibility.visibility,
+            completeIdentity: identity
+        });
     }
 
     private buildRecruitmentState(armyTile: MapTile | null): HudRecruitmentState {

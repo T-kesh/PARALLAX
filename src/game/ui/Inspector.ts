@@ -33,10 +33,12 @@ import {
 } from '../../world/SettlementControl.ts';
 import type {
     HudCallbacks,
+    HudState,
     HudRecruitmentState,
-    HudSettlementContext,
-    HudState
+    HudSettlementContext
 } from './HudTypes.ts';
+import type { RegionalKnowledge } from '../../world/RegionalKnowledge.ts';
+import type { RegionalTrait } from '../../world/RegionalIdentity.ts';
 
 const PANEL_HEIGHT = UI_LAYOUT.panelHeight;
 const CONTENT_X = 18;
@@ -311,15 +313,12 @@ export class Inspector {
 
         y = kit.chipRow(y, this.tileChips(tile, settlement));
 
+        y = this.renderRegionalContext(kit, y, state.regionalContext, false);
+
         y = kit.section(y, 'MOVEMENT & DEFENCE');
         y = kit.row(y, 'Movement cost', formatMovement(tile.movementCost));
         y = kit.row(y, 'Defence', formatDefence(tile.defenceModifier));
         y = kit.row(y, 'Traversable', tile.traversable ? 'Yes' : 'No');
-        y = kit.row(
-            y,
-            'Geographic region',
-            formatGeographicRegion(tile.geographicRegionId)
-        );
 
         y = kit.section(y, 'TERRAIN PROFILE');
         y = kit.meter(
@@ -412,6 +411,8 @@ export class Inspector {
         }
 
         y = kit.chipRow(y, chips);
+
+        y = this.renderRegionalContext(kit, y, state.regionalContext, true);
 
         const control = context?.control;
         const economy = context?.economy;
@@ -702,6 +703,48 @@ export class Inspector {
         return chips;
     }
 
+    private renderRegionalContext(
+        kit: PanelKit,
+        y: number,
+        context: RegionalKnowledge | null,
+        compact: boolean
+    ): number {
+        if (!context || context.tier === 'unknown') {
+            return y;
+        }
+
+        y = kit.section(y, 'REGION');
+        y = kit.row(y, 'Identity', context.displayName ?? 'Uncharted region');
+
+        if (!compact) {
+            y = kit.row(y, 'Observations', String(context.observedTileCount));
+        }
+
+        if (
+            context.tier === 'encountered' ||
+            context.primaryCharacter === null
+        ) {
+            return compact ? y : kit.paragraph(
+                y,
+                'More exploration is required before its character is known.',
+                TEXT.muted
+            );
+        }
+
+        const traits = [
+            context.primaryCharacter,
+            ...context.observedTraits.filter(trait =>
+                trait !== context.primaryCharacter
+            )
+        ].slice(0, 3);
+        y = kit.chipRow(y, traits.map(trait => ({
+            label: regionalTraitLabel(trait),
+            color: regionalTraitColor(trait)
+        })));
+
+        return compact ? y : kit.note(y, context.description);
+    }
+
     private regionRow(
         kit: PanelKit,
         y: number,
@@ -891,13 +934,20 @@ function factionTextColor(controller: FactionId | null): string {
     return TEXT.muted;
 }
 
-function formatGeographicRegion(regionId: string | null): string {
-    if (regionId === null) {
-        return 'None (water)';
-    }
+function regionalTraitLabel(trait: RegionalTrait): string {
+    return trait.split('-').map(word =>
+        word.charAt(0).toUpperCase() + word.slice(1)
+    ).join(' ');
+}
 
-    const coordinate = regionId.replace('geographic-region-', '');
-    return `Region ${coordinate}`;
+function regionalTraitColor(trait: RegionalTrait): number {
+    if (trait === 'woodland' || trait === 'lush') return COLORS.verdigris;
+    if (trait === 'mountain-country' || trait === 'highlands' ||
+        trait === 'rugged' || trait === 'pass-country') return COLORS.brass;
+    if (trait === 'riverlands' || trait === 'coastlands' ||
+        trait === 'cool' || trait === 'island') return COLORS.sage;
+    if (trait === 'warm') return COLORS.terracotta;
+    return COLORS.ochre;
 }
 
 function recruitmentReasonText(recruitment: HudRecruitmentState): string {

@@ -14,6 +14,7 @@ import type {
     CampaignZone,
     WorldTile
 } from '../../world/WorldGenerator.ts';
+import type { RegionalKnowledge } from '../../world/RegionalKnowledge.ts';
 
 export interface HudWorldSummary {
     round: number;
@@ -113,6 +114,7 @@ export interface HudState {
     tile: WorldTile | null;
     settlement: StrategicLocation | null;
     settlementContext: HudSettlementContext | null;
+    regionalContext: RegionalKnowledge | null;
     army: Army;
     armyTile: WorldTile | null;
     armySelected: boolean;

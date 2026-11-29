@@ -9,6 +9,10 @@ import {
     generateGeographicRegions,
     type GeographicRegion
 } from './GeographicalRegions.ts';
+import {
+    generateRegionalIdentities,
+    type RegionalIdentity
+} from './RegionalIdentity.ts';
 
 export type Terrain = 'Grassland' | 'Forest' | 'Mountain' | 'Water';
 
@@ -52,6 +56,7 @@ export interface GeneratedWorld {
     height: number;
     tiles: WorldTile[];
     geographicRegions: GeographicRegion[];
+    regionalIdentities: RegionalIdentity[];
     locations: StrategicLocation[];
 }
 
@@ -166,6 +171,11 @@ export class WorldGenerator {
             grid
         );
         const locations = generateStrategicLocations(this.seed, tiles, grid);
+        const regionalIdentities = generateRegionalIdentities(
+            this.seed,
+            geographicRegions,
+            tiles
+        );
 
         return {
             seed: this.seed,
@@ -173,6 +183,7 @@ export class WorldGenerator {
             height,
             tiles,
             geographicRegions,
+            regionalIdentities,
             locations
         };
     }
