@@ -10,7 +10,10 @@ import type {
     FactionId,
     SettlementClaimRejection
 } from '../../world/SettlementControl.ts';
-import type { Region, WorldTile } from '../../world/WorldGenerator.ts';
+import type {
+    CampaignZone,
+    WorldTile
+} from '../../world/WorldGenerator.ts';
 
 export interface HudWorldSummary {
     round: number;
@@ -21,7 +24,7 @@ export interface HudWorldSummary {
     armyCount: number;
     visibleTileCount: number;
     knownTileCount: number;
-    settlementsByRegion: Record<Region, number>;
+    settlementsByRegion: Record<CampaignZone, number>;
     settlementsByType: Record<SettlementType, number>;
 }
 

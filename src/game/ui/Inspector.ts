@@ -1,6 +1,9 @@
 import * as Phaser from 'phaser';
 import type { StrategicLocation } from '../../world/StrategicLocations.ts';
-import type { Region, WorldTile } from '../../world/WorldGenerator.ts';
+import type {
+    CampaignZone,
+    WorldTile
+} from '../../world/WorldGenerator.ts';
 import {
     COLORS,
     DEPTH,
@@ -181,7 +184,7 @@ export class Inspector {
     }
 
     private renderOverviewPanel(kit: PanelKit, state: HudState): void {
-        const regions: Region[] = [
+        const regions: CampaignZone[] = [
             'Western homeland',
             'Neutral frontier',
             'Eastern homeland'
@@ -291,7 +294,7 @@ export class Inspector {
             18,
             settlement ? 'SETTLEMENT TERRITORY' : 'TERRITORY',
             tile.terrain,
-            `${tile.region}  ·  ${formatCoordinates(tile.col, tile.row)}`,
+            `${tile.campaignZone}  ·  ${formatCoordinates(tile.col, tile.row)}`,
             {
                 color: TERRAIN_META[tile.terrain].color,
                 glyph: (graphics, x, y2, size) =>
@@ -312,6 +315,11 @@ export class Inspector {
         y = kit.row(y, 'Movement cost', formatMovement(tile.movementCost));
         y = kit.row(y, 'Defence', formatDefence(tile.defenceModifier));
         y = kit.row(y, 'Traversable', tile.traversable ? 'Yes' : 'No');
+        y = kit.row(
+            y,
+            'Geographic region',
+            formatGeographicRegion(tile.geographicRegionId)
+        );
 
         y = kit.section(y, 'TERRAIN PROFILE');
         y = kit.meter(
@@ -379,7 +387,7 @@ export class Inspector {
             18,
             'SETTLEMENT',
             settlement.settlementType,
-            `${tile.region}  ·  ${formatCoordinates(settlement.col, settlement.row)}`,
+            `${tile.campaignZone}  ·  ${formatCoordinates(settlement.col, settlement.row)}`,
             {
                 color: meta.color,
                 glyph: (graphics, x, y2, size) =>
@@ -389,7 +397,10 @@ export class Inspector {
 
         const chips: PanelChip[] = [
             { label: settlement.settlementType, color: meta.color },
-            { label: tile.region, color: REGION_COLORS[tile.region] }
+            {
+                label: tile.campaignZone,
+                color: REGION_COLORS[tile.campaignZone]
+            }
         ];
 
         if (context?.riverAccess) {
@@ -663,7 +674,10 @@ export class Inspector {
         settlement: StrategicLocation | null
     ): PanelChip[] {
         const chips: PanelChip[] = [
-            { label: tile.region, color: REGION_COLORS[tile.region] }
+            {
+                label: tile.campaignZone,
+                color: REGION_COLORS[tile.campaignZone]
+            }
         ];
 
         if (settlement) {
@@ -691,7 +705,7 @@ export class Inspector {
     private regionRow(
         kit: PanelKit,
         y: number,
-        region: Region,
+        region: CampaignZone,
         state: HudState,
         widest: number
     ): number {
@@ -771,7 +785,7 @@ export class Inspector {
         settlement: StrategicLocation | null
     ): string {
         const parts: string[] = [
-            `${tile.terrain} in the ${tile.region.toLowerCase()}.`
+            `${tile.terrain} in the ${tile.campaignZone.toLowerCase()}.`
         ];
 
         if (tile.riverFlow > 0 || tile.riverTo !== null) {
@@ -812,7 +826,7 @@ export class Inspector {
     ): string {
         const parts: string[] = [
             `A ${settlement.settlementType.toLowerCase()} in the ` +
-            `${tile.region.toLowerCase()}.`
+            `${tile.campaignZone.toLowerCase()}.`
         ];
 
         if (context?.riverAccess) {
@@ -875,6 +889,15 @@ function factionTextColor(controller: FactionId | null): string {
     }
 
     return TEXT.muted;
+}
+
+function formatGeographicRegion(regionId: string | null): string {
+    if (regionId === null) {
+        return 'None (water)';
+    }
+
+    const coordinate = regionId.replace('geographic-region-', '');
+    return `Region ${coordinate}`;
 }
 
 function recruitmentReasonText(recruitment: HudRecruitmentState): string {

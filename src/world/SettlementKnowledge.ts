@@ -3,11 +3,11 @@ import type {
     SettlementType,
     StrategicLocation
 } from './StrategicLocations.ts';
-import type { Region } from './WorldGenerator.ts';
+import type { CampaignZone } from './WorldGenerator.ts';
 
 export interface KnownSettlementSummary {
     readonly count: number;
-    readonly byRegion: Readonly<Record<Region, number>>;
+    readonly byRegion: Readonly<Record<CampaignZone, number>>;
     readonly byType: Readonly<Record<SettlementType, number>>;
 }
 
@@ -18,9 +18,9 @@ export interface KnownSettlementSummary {
 export function summarizeKnownSettlements(
     locations: readonly StrategicLocation[],
     visibility: PlayerVisibility,
-    getRegion: (location: StrategicLocation) => Region | null
+    getRegion: (location: StrategicLocation) => CampaignZone | null
 ): KnownSettlementSummary {
-    const byRegion: Record<Region, number> = {
+    const byRegion: Record<CampaignZone, number> = {
         'Western homeland': 0,
         'Neutral frontier': 0,
         'Eastern homeland': 0

@@ -1,4 +1,4 @@
-import type { Region, Terrain } from '../../world/WorldGenerator.ts';
+import type { CampaignZone, Terrain } from '../../world/WorldGenerator.ts';
 import type { SettlementType } from '../../world/StrategicLocations.ts';
 import type { FactionId } from '../../world/SettlementControl.ts';
 
@@ -45,6 +45,7 @@ export const MAP_CONTROLS_LAYOUT = {
 
 export const DEPTH = {
     terrain: 0,
+    regionDebug: 21,
     hoverTile: 6.5,
     settlements: 7,
     hoverPath: 8.5,
@@ -152,7 +153,7 @@ export const FACTION_COLORS: Record<FactionId, number> = {
     eastern: COLORS.terracotta
 };
 
-export const REGION_COLORS: Record<Region, number> = {
+export const REGION_COLORS: Record<CampaignZone, number> = {
     'Western homeland': 0xc2a36b,
     'Neutral frontier': 0x8fa58c,
     'Eastern homeland': 0x9b7470

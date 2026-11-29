@@ -5,19 +5,30 @@ import {
     generateStrategicLocations,
     type StrategicLocation
 } from './StrategicLocations.ts';
+import {
+    generateGeographicRegions,
+    type GeographicRegion
+} from './GeographicalRegions.ts';
 
 export type Terrain = 'Grassland' | 'Forest' | 'Mountain' | 'Water';
 
-export type Region =
+export type CampaignZone =
     | 'Western homeland'
     | 'Neutral frontier'
     | 'Eastern homeland';
+
+/** @deprecated Use CampaignZone for the scenario bands. */
+export type Region = CampaignZone;
 
 export interface WorldTile {
     col: number;
     row: number;
     terrain: Terrain;
-    region: Region;
+    campaignZone: CampaignZone;
+    /** @deprecated Compatibility alias for campaignZone. */
+    region: CampaignZone;
+    /** Water tiles deliberately have no land-region membership. */
+    geographicRegionId: string | null;
     continentalness: number;
     elevation: number;
     moisture: number;
@@ -40,6 +51,7 @@ export interface GeneratedWorld {
     width: number;
     height: number;
     tiles: WorldTile[];
+    geographicRegions: GeographicRegion[];
     locations: StrategicLocation[];
 }
 
@@ -113,7 +125,9 @@ export class WorldGenerator {
                     col,
                     row,
                     terrain,
-                    region: this.determineRegion(col, width),
+                    campaignZone: this.determineCampaignZone(col, width),
+                    region: this.determineCampaignZone(col, width),
+                    geographicRegionId: null,
                     continentalness: surface.continentalness,
                     elevation,
                     moisture,
@@ -146,6 +160,11 @@ export class WorldGenerator {
         this.calculateSlopes(tiles, grid);
         assignStrategicGeography(tiles, grid);
         this.traceWatersheds(tiles, grid, height);
+        const geographicRegions = generateGeographicRegions(
+            this.seed,
+            tiles,
+            grid
+        );
         const locations = generateStrategicLocations(this.seed, tiles, grid);
 
         return {
@@ -153,6 +172,7 @@ export class WorldGenerator {
             width,
             height,
             tiles,
+            geographicRegions,
             locations
         };
     }
@@ -431,7 +451,10 @@ export class WorldGenerator {
         return minimum;
     }
 
-    private determineRegion(col: number, width: number): Region {
+    private determineCampaignZone(
+        col: number,
+        width: number
+    ): CampaignZone {
         const homelandSize = Math.floor(width / 6);
 
         if (col < homelandSize) {

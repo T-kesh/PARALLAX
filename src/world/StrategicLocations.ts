@@ -1,5 +1,5 @@
 import type { HexCoordinate, HexGrid } from './HexGrid.ts';
-import type { Region, WorldTile } from './WorldGenerator.ts';
+import type { CampaignZone, WorldTile } from './WorldGenerator.ts';
 import { SeededRandom } from './SeededRandom.ts';
 
 export type SettlementType = 'Hamlet' | 'Village' | 'Town';
@@ -226,7 +226,10 @@ function selectCandidate(
             continue;
         }
 
-        const regionWeight = settlementRegionWeight(type, candidate.tile.region);
+        const regionWeight = settlementRegionWeight(
+            type,
+            candidate.tile.campaignZone
+        );
         const weight = candidate.score * regionWeight;
 
         if (weight <= 0) {
@@ -254,7 +257,10 @@ function selectCandidate(
     return eligible[eligible.length - 1].candidate;
 }
 
-function settlementRegionWeight(type: SettlementType, region: Region): number {
+function settlementRegionWeight(
+    type: SettlementType,
+    region: CampaignZone
+): number {
     if (type === 'Town') {
         return region === 'Neutral frontier' ? 0.78 : 1.12;
     }

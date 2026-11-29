@@ -46,6 +46,8 @@ import { SettlementRenderer } from '../presentation/SettlementRenderer.ts';
 import { ArmyMarkerView } from '../presentation/ArmyMarkerView.ts';
 import { MapOverlays } from '../presentation/MapOverlays.ts';
 import { FogOfWarRenderer } from '../presentation/FogOfWarRenderer.ts';
+import { RegionDebugRenderer } from
+    '../presentation/RegionDebugRenderer.ts';
 import { visibilityPresentation } from '../presentation/VisibilityPresentation.ts';
 import { describeArmyStatus } from '../ui/ArmyStatus.ts';
 import {
@@ -95,6 +97,7 @@ export class Game extends Scene {
     private overlays!: MapOverlays;
     private settlementRenderer!: SettlementRenderer;
     private fogOfWar!: FogOfWarRenderer;
+    private regionDebug!: RegionDebugRenderer;
     private armyView!: ArmyMarkerView;
     private hud!: Hud;
     private uiCamera!: Phaser.Cameras.Scene2D.Camera;
@@ -162,6 +165,7 @@ export class Game extends Scene {
         this.input.keyboard?.on('keydown-ESC', this.handleEscape, this);
         this.input.keyboard?.on('keydown-T', this.handleEndTurnKeyDown, this);
         this.input.keyboard?.on('keyup-T', this.handleEndTurnKeyUp, this);
+        this.input.keyboard?.on('keydown-R', this.handleRegionDebug, this);
         this.events.once('shutdown', this.handleShutdown, this);
     }
 
@@ -215,6 +219,7 @@ export class Game extends Scene {
         ).setDepth(0);
 
         this.overlays = new MapOverlays(this);
+        this.regionDebug = new RegionDebugRenderer(this, this.hexSize);
         this.settlementControl = new SettlementControlRegistry(world.locations);
         this.suppliesEconomy = new SuppliesEconomy(world.locations);
         this.settlementRenderer = new SettlementRenderer(
@@ -241,6 +246,7 @@ export class Game extends Scene {
         );
         this.mapRenderables = [
             terrainImage,
+            ...this.regionDebug.getRenderables(),
             ...this.overlays.getRenderables(),
             ...this.settlementRenderer.getRenderables(),
             this.armyView.container,
@@ -1573,6 +1579,14 @@ export class Game extends Scene {
         this.endTurnKeyHeld = false;
     }
 
+    private handleRegionDebug() {
+        const visible = this.regionDebug.toggle();
+        this.routeStatus = visible
+            ? 'Geographical region boundaries shown. Press R to hide.'
+            : 'Geographical region boundaries hidden. Press R to show.';
+        this.refreshHud();
+    }
+
     private createHud() {
         this.hud = new Hud(this, {
             onEndTurn: () => this.handleEndTurn(),
@@ -1681,6 +1695,11 @@ export class Game extends Scene {
         );
         this.fogOfWar?.render(this.tiles, tile =>
             this.armyVisibility.visibility.getState(tile)
+        );
+        this.regionDebug?.render(
+            this.tiles,
+            this.hexGrid,
+            tile => this.armyVisibility.visibility.getState(tile)
         );
     }
 
@@ -1815,7 +1834,8 @@ export class Game extends Scene {
         const settlementSummary = summarizeKnownSettlements(
             [...this.locationsByCoordinate.values()],
             this.armyVisibility.visibility,
-            location => this.hexGrid.get(location.col, location.row)?.region ?? null
+            location => this.hexGrid.get(location.col, location.row)
+                ?.campaignZone ?? null
         );
 
         return {
@@ -2192,7 +2212,7 @@ export class Game extends Scene {
             ? `${settlement.settlementType} · ${tile.terrain}`
             : tile.terrain;
         const detailParts = [
-            `${tile.region} · ${formatCoordinates(tile.col, tile.row)}`,
+            `${tile.campaignZone} · ${formatCoordinates(tile.col, tile.row)}`,
             `Movement ${formatMovement(tile.movementCost)} · ` +
             `Defence ${formatDefence(tile.defenceModifier)}`
         ];
@@ -2431,6 +2451,7 @@ export class Game extends Scene {
         this.hud?.destroy();
         this.overlays?.destroy();
         this.settlementRenderer?.destroy();
+        this.regionDebug?.destroy();
         this.fogOfWar?.destroy();
         this.armyView?.destroy();
         if (this.uiCamera) {
@@ -2445,6 +2466,7 @@ export class Game extends Scene {
         this.input.keyboard?.off('keydown-ESC', this.handleEscape, this);
         this.input.keyboard?.off('keydown-T', this.handleEndTurnKeyDown, this);
         this.input.keyboard?.off('keyup-T', this.handleEndTurnKeyUp, this);
+        this.input.keyboard?.off('keydown-R', this.handleRegionDebug, this);
     }
 
     private clamp(value: number, min: number, max: number): number {

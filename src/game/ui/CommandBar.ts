@@ -96,7 +96,7 @@ export class CommandBar {
             scene,
             352,
             746,
-            'CLICK TILE TO MARCH  ·  T END TURN  ·  ESC CANCEL',
+            'CLICK TILE TO MARCH  ·  T END TURN  ·  R REGIONS  ·  ESC CANCEL',
             {
                 size: 7.5,
                 font: 'body',
