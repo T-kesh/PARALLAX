@@ -1,15 +1,29 @@
 import {
     ArmyMovementController, createArmy
 } from './ArmyMovement.ts';
-import { ArmyComposition } from './ArmyComposition.ts';
+import { ArmyComposition, type ArmyUnitCount } from './ArmyComposition.ts';
 import { resolveBattle, type BattleResult, type BattleStance } from './Battle.ts';
 import type { HexCoordinate, HexGrid } from './HexGrid.ts';
 import type { PathfindingTile } from './HexPathfinding.ts';
 import type { StrategicLocation } from './StrategicLocations.ts';
 
 export const RIVAL_OBJECTIVE = Object.freeze({ col: 16, row: 8 });
-const RIVAL_START = Object.freeze({ col: 16, row: 7 });
-const RIVAL_MOVEMENT = 3;
+export interface RivalScenarioConfig {
+    readonly objectiveId: string;
+    readonly rivalStart: Readonly<HexCoordinate>;
+    readonly rivalMovement: number;
+    readonly rivalUnits: readonly ArmyUnitCount[];
+}
+
+export const M7_SCENARIO: RivalScenarioConfig = Object.freeze({
+    objectiveId: 'settlement-16-8',
+    rivalStart: Object.freeze({ col: 16, row: 7 }),
+    rivalMovement: 3,
+    rivalUnits: Object.freeze([
+        { unitType: 'spear-infantry', quantity: 2 } as const,
+        { unitType: 'archer', quantity: 1 } as const
+    ])
+});
 
 export interface Encounter {
     readonly id: number;
@@ -41,24 +55,22 @@ export class RivalScenario<T extends PathfindingTile> {
         grid: HexGrid<T>,
         locations: readonly StrategicLocation[],
         playerMovement: ArmyMovementController<T>,
-        playerComposition: ArmyComposition
+        playerComposition: ArmyComposition,
+        config: RivalScenarioConfig = M7_SCENARIO
     ) {
-        const objective = locations.find(site => sameHex(site, RIVAL_OBJECTIVE));
+        const objective = locations.find(site => site.id === config.objectiveId);
         if (!objective || !grid.get(objective.col, objective.row)?.traversable) {
             throw new Error('The first battle scenario requires its contested settlement.');
         }
         this.objective = objective;
         this.playerMovement = playerMovement;
         this.playerComposition = playerComposition;
-        this.rival = createArmy('rival-army-1', RIVAL_START, RIVAL_MOVEMENT, grid);
+        this.rival = createArmy('rival-army-1', config.rivalStart, config.rivalMovement, grid);
         if (sameHex(this.rival.position, playerMovement.army.position)) {
             throw new Error('The rival and player must have distinct starting hexes.');
         }
         this.rivalMovement = new ArmyMovementController(this.rival, grid);
-        this.rivalComposition = new ArmyComposition(this.rival.id, [
-            { unitType: 'spear-infantry', quantity: 2 },
-            { unitType: 'archer', quantity: 1 }
-        ]);
+        this.rivalComposition = new ArmyComposition(this.rival.id, config.rivalUnits);
     }
 
     get phase(): ScenarioPhase {

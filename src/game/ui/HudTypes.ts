@@ -15,7 +15,8 @@ import type {
     WorldTile
 } from '../../world/WorldGenerator.ts';
 import type { RegionalKnowledge } from '../../world/RegionalKnowledge.ts';
-import type { BattleHudState } from './BattlePanel.ts';
+import type { BattleHudState, ChapterHudState } from './BattlePanel.ts';
+import type { CharterSiteKnowledge } from '../../world/CharterSession.ts';
 import type { BattleStance } from '../../world/Battle.ts';
 
 export interface HudWorldSummary {
@@ -47,6 +48,7 @@ export interface HudSettlementEconomy {
 }
 
 export interface HudSettlementContext {
+    political: CharterSiteKnowledge;
     riverAccess: boolean;
     passAccess: boolean;
     approaches: number;
@@ -113,6 +115,7 @@ export type HudRoutePreview =
 
 export interface HudState {
     battle: BattleHudState;
+    chapter: ChapterHudState;
     world: HudWorldSummary;
     tile: WorldTile | null;
     settlement: StrategicLocation | null;

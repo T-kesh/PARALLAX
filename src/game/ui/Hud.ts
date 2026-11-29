@@ -53,7 +53,7 @@ export class Hud {
     }
 
     update(state: HudState): void {
-        this.battlePanel.render(state.battle);
+        this.battlePanel.render(state.battle, state.chapter);
         this.topBar.update({
             round: state.world.round,
             supplies: state.world.supplies,
@@ -108,6 +108,8 @@ export class Hud {
             y < MAP_VIEWPORT.y ||
             y > MAP_VIEWPORT.y + MAP_VIEWPORT.height;
     }
+
+    get blocksCampaign(): boolean { return this.battlePanel.blocksCampaign; }
 
     destroy(): void {
         this.topBar.destroy();

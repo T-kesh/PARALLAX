@@ -27,10 +27,8 @@ import { PanelKit, type PanelChip } from './PanelKit.ts';
 import { RecruitmentPanel } from './RecruitmentPanel.ts';
 import { UiButton } from './UiButton.ts';
 import { armyStatusColor, describeArmyStatus } from './ArmyStatus.ts';
-import {
-    factionLabel,
-    type FactionId
-} from '../../world/SettlementControl.ts';
+import type { FactionId } from '../../world/SettlementControl.ts';
+import { charterFactionName } from '../../world/CharterChapter.ts';
 import type {
     HudCallbacks,
     HudState,
@@ -382,10 +380,11 @@ export class Inspector {
 
         const meta = SETTLEMENT_META[settlement.settlementType];
         const context = state.settlementContext;
+        const political = context?.political;
         let y = kit.header(
             18,
             'SETTLEMENT',
-            settlement.settlementType,
+            political?.identity.name ?? settlement.settlementType,
             `${tile.campaignZone}  ·  ${formatCoordinates(settlement.col, settlement.row)}`,
             {
                 color: meta.color,
@@ -421,13 +420,13 @@ export class Inspector {
         y = kit.row(
             y,
             'Controller',
-            factionLabel(control?.controller ?? null),
+            political ? charterFactionName(political.observation.controller) : 'Unknown',
             factionTextColor(control?.controller ?? null)
         );
         y = kit.row(
             y,
-            'Army present',
-            control?.armyPresent ? 'Yes' : 'No'
+            'Observed army',
+            political?.observation.occupants.map(charterFactionName).join(', ') || 'None'
         );
         y = kit.row(
             y,
@@ -457,9 +456,20 @@ export class Inspector {
         y = kit.row(y, 'Defence', formatDefence(tile.defenceModifier));
         y = kit.row(
             y,
-            'Approaches',
+            'Seen approaches',
             context ? String(context.approaches) : 'Unknown'
         );
+
+        if (political?.identity.account) {
+            const identity = political.identity;
+            y = kit.section(y, 'CHARTER RECORD');
+            y = kit.row(y, 'Affiliation', identity.affiliation ? 'Charter council' : 'None');
+            if (identity.claims.length) {
+                y = kit.row(y, 'Claims', identity.claims.map(charterFactionName).join(' / '));
+            }
+            kit.note(y, `${identity.purpose} ${identity.account} ${identity.significance}`);
+            return;
+        }
 
         y = kit.section(y, 'TERRAIN PROFILE');
         y = kit.meter(
@@ -563,8 +573,7 @@ export class Inspector {
             y = kit.row(
                 y,
                 'Stationed at',
-                `${state.settlement.settlementType} · ` +
-                `${factionLabel(control.controller)}`,
+                state.settlementContext?.political.identity.name ?? state.settlement.settlementType,
                 factionTextColor(control.controller)
             );
         }

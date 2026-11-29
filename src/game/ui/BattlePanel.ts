@@ -1,5 +1,7 @@
 import type * as Phaser from 'phaser';
 import { BATTLE_STANCES, type BattleStance } from '../../world/Battle.ts';
+import { charterFactionName } from '../../world/CharterChapter.ts';
+import type { CharterSession } from '../../world/CharterSession.ts';
 import { COLORS, DEPTH, MAP_VIEWPORT, TEXT, UI_LAYOUT } from './Theme.ts';
 import { UiButton } from './UiButton.ts';
 import { createUiText } from './UiText.ts';
@@ -9,22 +11,32 @@ export type BattleHudState =
     | { phase: 'encounter'; message: string; encounterId: number }
     | { phase: 'victory' | 'defeat'; message: string };
 
+export interface ChapterHudState {
+    briefing: ReturnType<CharterSession['briefing']>;
+    reports: ReturnType<CharterSession['reports']>;
+}
+
 const BRIEFING = {
     x: MAP_VIEWPORT.x + 12,
     y: MAP_VIEWPORT.y + 12,
     width: MAP_VIEWPORT.width - 80,
-    height: 44
+    height: 58
 };
 
 export class BattlePanel {
     readonly root: Phaser.GameObjects.Container;
     private readonly briefing: Phaser.GameObjects.Text;
+    private readonly chapterTitle: Phaser.GameObjects.Text;
+    private readonly dispatches: UiButton;
     private readonly modal: Phaser.GameObjects.Container;
     private readonly title: Phaser.GameObjects.Text;
     private readonly detail: Phaser.GameObjects.Text;
     private readonly stanceHelp: Phaser.GameObjects.Text;
     private readonly stanceButtons: UiButton[];
     private readonly rematch: UiButton;
+    private readonly closeDossier: UiButton;
+    private review: 'briefing' | 'dispatches' | null = 'briefing';
+    private latest: { battle: BattleHudState; chapter: ChapterHudState } | null = null;
     private encounterId: number | null = null;
     private modalOpen = false;
 
@@ -37,9 +49,14 @@ export class BattlePanel {
         const banner = scene.add.graphics();
         banner.fillStyle(COLORS.panelDeep, 0.96);
         banner.fillRoundedRect(BRIEFING.x, BRIEFING.y, BRIEFING.width, BRIEFING.height, 5);
-        this.briefing = createUiText(scene, BRIEFING.x + 12, BRIEFING.y + 8, '', {
-            size: 12, color: TEXT.accent, wordWrapWidth: BRIEFING.width - 24
+        this.chapterTitle = createUiText(scene, BRIEFING.x + 12, BRIEFING.y + 7, '', {
+            size: 12, color: TEXT.accent, font: 'display'
         });
+        this.briefing = createUiText(scene, BRIEFING.x + 12, BRIEFING.y + 24, '', {
+            size: 11, color: TEXT.primary, wordWrapWidth: BRIEFING.width - 146
+        });
+        this.dispatches = new UiButton(scene, BRIEFING.x + BRIEFING.width - 120,
+            BRIEFING.y + 13, 108, 30, 'Dispatches', () => this.setReview('dispatches'));
 
         this.modal = scene.add.container(0, 0);
         const backdrop = scene.add.graphics();
@@ -56,7 +73,7 @@ export class BattlePanel {
             size: 29, font: 'display', color: TEXT.accent
         });
         this.detail = createUiText(scene, 284, 302, '', {
-            size: 15, wordWrapWidth: 455, lineSpacing: 4
+            size: 13, wordWrapWidth: 455, lineSpacing: 3
         });
         this.stanceHelp = createUiText(scene, 284, 374,
             'Assault beats Maneuver and favors Archers.\n' +
@@ -69,19 +86,28 @@ export class BattlePanel {
             }, 'accent')
         );
         this.rematch = new UiButton(scene, 284, 475, 152, 42, 'Rematch', restart, 'accent');
+        this.closeDossier = new UiButton(scene, 284, 475, 152, 42, 'Begin campaign',
+            () => this.setReview(null), 'accent');
         this.modal.add([
             backdrop, modalHitArea, this.title, this.detail, this.stanceHelp,
-            ...this.stanceButtons.map(button => button.container), this.rematch.container
+            ...this.stanceButtons.map(button => button.container),
+            this.rematch.container, this.closeDossier.container
         ]);
-        this.root.add([banner, this.briefing, this.modal]);
+        this.root.add([banner, this.chapterTitle, this.briefing, this.dispatches.container, this.modal]);
     }
 
-    render(state: BattleHudState): void {
+    render(state: BattleHudState, chapter: ChapterHudState): void {
+        this.latest = { battle: state, chapter };
         const choosing = state.phase === 'encounter';
         const ended = state.phase === 'victory' || state.phase === 'defeat';
-        this.modalOpen = choosing || ended;
+        const review = choosing || ended ? null : this.review;
+        this.modalOpen = choosing || ended || review !== null;
         this.encounterId = choosing ? state.encounterId : null;
+        this.chapterTitle.setText(chapter.briefing.title.toUpperCase());
         this.briefing.setText(this.modalOpen ? '' : state.message);
+        this.dispatches.setEnabled(!this.modalOpen);
+        this.dispatches.setVisible(!this.modalOpen);
+        this.dispatches.setLabel(`Dispatches ${chapter.reports.length}`);
         this.modal.setVisible(this.modalOpen);
         this.stanceHelp.setVisible(choosing);
         for (const button of this.stanceButtons) {
@@ -90,11 +116,39 @@ export class BattlePanel {
         }
         this.rematch.setVisible(ended);
         this.rematch.setEnabled(ended);
+        this.closeDossier.setVisible(review !== null);
+        this.closeDossier.setEnabled(review !== null);
+        this.closeDossier.setLabel(review === 'briefing' ? 'Begin campaign' : 'Return to map');
+        if (review === 'briefing') {
+            const { title, premise, playerRole, sponsor, rival, orders } = chapter.briefing;
+            this.title.setText(title);
+            this.detail.setText(
+                `You are the ${playerRole}.\n\n${premise}\n\n` +
+                `${sponsor.name} wants the road reopened. ${rival.name} wants a permanent garrison.\n\n${orders}`
+            );
+            return;
+        }
+        if (review === 'dispatches') {
+            this.title.setText('Field dispatches');
+            this.detail.setText(chapter.reports.length
+                ? chapter.reports.map(report =>
+                    `${charterFactionName(report.source)} · ${report.title}\n${report.account}`
+                ).join('\n\n')
+                : 'No reports collected. Scout Tallywood and Charter Post to hear the two accounts.');
+            return;
+        }
         if (this.modalOpen) {
             this.title.setText(choosing ? 'Battle encounter' :
                 state.phase === 'victory' ? 'Victory' : 'Defeat');
             this.detail.setText(state.message);
         }
+    }
+
+    get blocksCampaign(): boolean { return this.modalOpen; }
+
+    private setReview(review: typeof this.review): void {
+        this.review = review;
+        if (this.latest) this.render(this.latest.battle, this.latest.chapter);
     }
 
     blocksMap(x: number, y: number): boolean {

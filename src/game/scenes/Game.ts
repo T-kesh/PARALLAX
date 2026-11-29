@@ -22,11 +22,14 @@ import {
 } from '../../world/UnitArchetypes.ts';
 import {
     SettlementControlRegistry,
-    factionLabel,
     type SettlementClaimArmyContext
 } from '../../world/SettlementControl.ts';
 import { SuppliesEconomy } from '../../world/SuppliesEconomy.ts';
 import { RivalScenario } from '../../world/RivalScenario.ts';
+import {
+    BROKEN_ROAD_CHARTER, CAMPAIGN_FACTIONS, bindCharterChapter, charterFactionName
+} from '../../world/CharterChapter.ts';
+import { CharterSession } from '../../world/CharterSession.ts';
 import type { BattleStance } from '../../world/Battle.ts';
 import type { BattleHudState } from '../ui/BattlePanel.ts';
 import {
@@ -80,12 +83,12 @@ interface MapTile extends WorldTile {
 }
 
 export class Game extends Scene {
-    private readonly columns = 30;
-    private readonly rows = 24;
+    private readonly columns = BROKEN_ROAD_CHARTER.world.width;
+    private readonly rows = BROKEN_ROAD_CHARTER.world.height;
     private readonly hexSize = 30;
     private readonly originX = 80;
     private readonly originY = 80;
-    private readonly worldSeed = 'parallax-alpha-002';
+    private readonly worldSeed = BROKEN_ROAD_CHARTER.world.seed;
     private readonly terrainTextureKey = `parallax-terrain-v2-${this.worldSeed}`;
     private readonly minZoom = 0.36;
     private readonly maxZoom = 2.2;
@@ -108,6 +111,7 @@ export class Game extends Scene {
     private armyView!: ArmyMarkerView;
     private rivalView!: ArmyMarkerView;
     private scenario!: RivalScenario<MapTile>;
+    private chapter!: CharterSession;
     private hud!: Hud;
     private uiCamera!: Phaser.Cameras.Scene2D.Camera;
     private mapRenderables: Phaser.GameObjects.GameObject[] = [];
@@ -181,6 +185,8 @@ export class Game extends Scene {
     private generateWorld(): { width: number; height: number } {
         const world = new WorldGenerator(this.worldSeed)
             .generate(this.columns, this.rows);
+        const boundChapter = bindCharterChapter(world);
+        this.chapter = new CharterSession(boundChapter);
         const horizontalSpacing = this.hexSize * 1.5;
         const verticalSpacing = Math.sqrt(3) * this.hexSize;
 
@@ -244,10 +250,11 @@ export class Game extends Scene {
         this.settlementRenderer.setControl(
             this.settlementControl.getControllers()
         );
-        this.createArmyMarker();
+        this.createArmyMarker(boundChapter.chapter.playerStart, boundChapter.chapter.playerMovement);
         this.armyComposition = createInitialArmyComposition(this.army.id);
         this.scenario = new RivalScenario(
-            this.hexGrid, world.locations, this.movementController, this.armyComposition
+            this.hexGrid, world.locations, this.movementController, this.armyComposition,
+            boundChapter.chapter.scenario
         );
         const rival = this.scenario.rival;
         const rivalStart = this.hexGrid.get(rival.position.col, rival.position.row)!;
@@ -257,7 +264,6 @@ export class Game extends Scene {
             height: world.height
         });
         this.fogOfWar = new FogOfWarRenderer(this, this.hexSize);
-        this.refreshVisibility();
         this.roundLifecycle = createLocalRoundLifecycle(
             this.movementController,
             this.settlementControl,
@@ -269,6 +275,7 @@ export class Game extends Scene {
                 }
             }
         );
+        this.refreshVisibility();
         this.mapRenderables = [
             terrainImage,
             ...this.regionDebug.getRenderables(),
@@ -1334,30 +1341,13 @@ export class Game extends Scene {
         }
     }
 
-    private createArmyMarker() {
-        const centerCol = (this.columns - 1) / 2;
-        const centerRow = (this.rows - 1) / 2;
-        let start: MapTile | undefined;
-        let nearestDistance = Number.POSITIVE_INFINITY;
-
-        for (const tile of this.tiles) {
-            if (!tile.traversable || tile.movementCost === null) {
-                continue;
-            }
-
-            const distance = (tile.col - centerCol) ** 2 +
-                (tile.row - centerRow) ** 2;
-            if (distance < nearestDistance) {
-                nearestDistance = distance;
-                start = tile;
-            }
-        }
-
+    private createArmyMarker(position: { col: number; row: number }, movement: number) {
+        const start = this.hexGrid.get(position.col, position.row);
         if (!start) {
-            throw new Error('Generated world has no valid army starting tile.');
+            throw new Error('The chapter army starting tile is missing.');
         }
 
-        this.army = createArmy('player-army-1', start, 4, this.hexGrid);
+        this.army = createArmy('player-army-1', start, movement, this.hexGrid);
         this.movementController = new ArmyMovementController(
             this.army,
             this.hexGrid
@@ -1491,7 +1481,14 @@ export class Game extends Scene {
 
                     this.drawArmyMarker();
                     this.drawArmyOrder();
-                    if (this.selectedTile) {
+                    if (
+                        stepResult?.status === 'moved' && stepResult.orderComplete &&
+                        this.army.movementOrder === null && positionTile &&
+                        this.scenario.phase !== 'encounter' && this.getSettlementAt(positionTile)
+                    ) {
+                        // A march ordered into fog had no dossier to keep selected.
+                        this.selectTile(positionTile);
+                    } else if (this.selectedTile) {
                         this.selectTile(this.selectedTile);
                     } else {
                         this.refreshHud();
@@ -1592,6 +1589,7 @@ export class Game extends Scene {
     }
 
     private applyRoundResolutionFeedback(resolution: RoundResolutionResult) {
+        this.refreshPoliticalObservations();
         if (this.scenario.phase === 'encounter') {
             this.clearRecruitmentSelection();
             this.clearHover();
@@ -1738,6 +1736,7 @@ export class Game extends Scene {
             this.army.position,
             [...this.locationsByCoordinate.values()]
         );
+        this.refreshPoliticalObservations();
         this.settlementRenderer?.setVisibility((col, row) =>
             this.armyVisibility.visibility.getState({ col, row })
         );
@@ -1752,6 +1751,20 @@ export class Game extends Scene {
         this.updateArmyMarkers();
     }
 
+    private refreshPoliticalObservations(): void {
+        this.chapter.observe(
+            this.roundLifecycle.round, this.armyVisibility.visibility,
+            this.locationsByCoordinate.values(), this.hexGrid,
+            id => this.settlementControl.get(id)?.controller ?? null,
+            site => {
+                if (this.scenario.rivalOccupies(site)) return [CAMPAIGN_FACTIONS.eastern];
+                return this.armyComposition.totalUnits > 0 &&
+                    site.col === this.army.position.col && site.row === this.army.position.row
+                    ? [CAMPAIGN_FACTIONS.player] : [];
+            }
+        );
+    }
+
     private updateArmyMarkers(): void {
         const rival = this.scenario.rival;
         const tile = this.hexGrid.get(rival.position.col, rival.position.row);
@@ -1763,12 +1776,15 @@ export class Game extends Scene {
 
     private campaignInputLocked(): boolean {
         const phase = this.scenario.phase;
-        return phase === 'encounter' || phase === 'victory' || phase === 'defeat';
+        return phase === 'encounter' || phase === 'victory' || phase === 'defeat' ||
+            this.hud?.blocksCampaign === true;
     }
 
     private resolveEncounter(id: number, stance: BattleStance): void {
         const resolution = this.scenario.resolveEncounter(id, stance);
         if (!resolution) return;
+        this.chapter.recordBattle(resolution.result, this.roundLifecycle.round);
+        this.refreshPoliticalObservations();
         this.updateArmyMarkers();
         this.drawArmyOrder();
         this.routeStatus = this.battleSummary();
@@ -1781,41 +1797,51 @@ export class Game extends Scene {
         const losses = battle.result.playerLosses.reduce((n, entry) => n + entry.quantity, 0);
         const rivalLosses = battle.result.rivalLosses.reduce((n, entry) => n + entry.quantity, 0);
         return `You chose ${battle.playerStance}. Rival chose ${battle.rivalStance}. ` +
-            `Units lost — Army I: ${losses}, rival: ${rivalLosses}.`;
+            `Units lost — Army I: ${losses}, High Ward: ${rivalLosses}.`;
     }
 
     private buildBattleState(): BattleHudState {
         const phase = this.scenario.phase;
         const objective = this.scenario.objective;
-        const known = this.armyVisibility.visibility.isDiscovered(objective);
-        const location = known ? ` at ${formatCoordinates(objective.col, objective.row)}` : '';
+        const objectiveKnowledge = this.chapter.siteKnowledge(objective.id, this.visibilityState(objective));
+        const location = objectiveKnowledge
+            ? ` at ${formatCoordinates(objective.col, objective.row)}` : '';
         const encounter = this.scenario.encounter;
         if (phase === 'encounter' && encounter) {
             return {
                 phase, encounterId: encounter.id,
                 message: encounter.attacker === 'player'
-                    ? 'Your march stops at a rival position. Choose a stance to fight.'
-                    : 'The rival intercepted your army. Choose a stance to defend.'
+                    ? 'The High Ward bars the road. Choose a stance to engage its detachment.'
+                    : 'The High Ward intercepted your army. Choose a stance to defend.'
             };
         }
         if (phase === 'victory' || phase === 'defeat') {
-            const outcome = phase === 'victory'
-                ? 'The rival army was defeated and the contested hamlet is secured.'
-                : 'Army I was eliminated. The contested hamlet remains unsecured.';
-            return { phase, message: `${outcome}\n\n${this.battleSummary()}` };
+            const outcome = this.chapter.outcome();
+            const preparation = outcome.preparationClaimed
+                ? `Tallywood claimed. Recruits raised there: ${outcome.preparationRecruits}.`
+                : 'Tallywood was not claimed.';
+            const consequence = outcome.state === 'completed'
+                ? 'Chapter complete. The Compact can escort convoys through Charter Post.'
+                : 'Expedition defeated. The High Ward still bars the route.';
+            return {
+                phase,
+                message: `${consequence}\n` +
+                    `Ward detachment ${outcome.rivalDefeated ? 'defeated' : 'survived'}. ` +
+                    `Charter Post ${outcome.objectiveClaimed ? 'claimed' : 'unclaimed'}.\n` +
+                    `${preparation}\n\n${this.battleSummary()}`
+            };
         }
         if (phase === 'secure-objective') {
             return {
                 phase,
-                message: `Rival defeated. March to the hamlet${location} and select Claim Settlement.\n` +
-                    this.battleSummary()
+                message: `High Ward defeated. March to Charter Post${location} and select Claim Settlement.`
             };
         }
         return {
             phase: 'march',
-            message: known
-                ? `Defeat the rival and claim the contested hamlet${location}. Look for the gold banner.`
-                : 'Scout north for the contested hamlet. Defeat the rival and claim the site.'
+            message: objectiveKnowledge
+                ? `Defeat the High Ward and claim Charter Post${location}. Gold banners mark the Ward.`
+                : 'Scout north for Charter Post, or southwest to prepare at Tallywood.'
         };
     }
 
@@ -1881,6 +1907,7 @@ export class Game extends Scene {
         return {
             world: this.buildWorldSummary(),
             battle: this.buildBattleState(),
+            chapter: { briefing: this.chapter.briefing(), reports: this.chapter.reports() },
             tile: this.selectedTile,
             settlement: this.selectedSettlement,
             settlementContext: settlementTile && this.selectedSettlement
@@ -1999,8 +2026,9 @@ export class Game extends Scene {
     private getSettlementContext(
         tile: MapTile,
         settlement: StrategicLocation
-    ): HudSettlementContext {
-        const neighbors = this.getNeighborTiles(tile);
+    ): HudSettlementContext | null {
+        const political = this.chapter.siteKnowledge(settlement.id, this.visibilityState(tile));
+        if (!political?.current) return null;
         const control = this.settlementControl.get(settlement.id);
         const claim = this.settlementControl.evaluateClaim(
             settlement,
@@ -2012,22 +2040,10 @@ export class Game extends Scene {
         );
 
         return {
-            riverAccess:
-                tile.riverFlow > 0 ||
-                tile.riverTo !== null ||
-                neighbors.some(neighbor =>
-                    neighbor.riverFlow > 0 ||
-                    (neighbor.riverTo?.col === tile.col &&
-                        neighbor.riverTo.row === tile.row)
-                ),
-            passAccess:
-                tile.mountainPassId !== null ||
-                neighbors.some(neighbor => neighbor.mountainPassId !== null),
-            approaches: neighbors.filter(
-                neighbor =>
-                    neighbor.traversable &&
-                    neighbor.movementCost !== null
-            ).length,
+            political,
+            riverAccess: political.observation.riverAccess,
+            passAccess: political.observation.passAccess,
+            approaches: political.observation.approaches,
             control: {
                 controller: control?.controller ?? null,
                 armyPresent:
@@ -2122,6 +2138,7 @@ export class Game extends Scene {
             return;
         }
 
+        if (site) this.chapter.recordRecruitment(site.id, result.unitType, this.roundLifecycle.round);
         // A successful confirmation consumes the choice. Any further
         // recruitment needs a fresh unit selection, which prevents a
         // double-click from starting a second transaction.
@@ -2161,6 +2178,8 @@ export class Game extends Scene {
         this.routeStatus =
             `${settlement?.settlementType ?? 'Settlement'} claimed for the player.`;
         this.scenario.recordClaim(result.siteId);
+        this.chapter.recordClaim(result, this.roundLifecycle.round);
+        this.refreshPoliticalObservations();
         this.hud.showNotice(
             `${settlement?.settlementType ?? 'Settlement'} claimed for the player.`,
             'success'
@@ -2334,6 +2353,18 @@ export class Game extends Scene {
             this.settlementRenderer.setHovered(null);
             this.overlays.clearHoverTile();
             this.overlays.clearHoverPath();
+            const remembered = visibility === 'discovered' ? this.getSettlementAt(tile) : null;
+            const knowledge = remembered ? this.chapter.siteKnowledge(remembered.id, visibility) : null;
+            if (knowledge) {
+                const { observation } = knowledge;
+                this.hud.showTooltip(
+                    knowledge.identity.name,
+                    `Last seen in round ${observation.round} · ${observation.source}\n` +
+                        `Controller then: ${charterFactionName(observation.controller)}`,
+                    pointer.x, pointer.y
+                );
+                return;
+            }
             this.hud.showTooltip(
                 visibility === 'unknown'
                     ? 'Unexplored Territory'
@@ -2350,8 +2381,10 @@ export class Game extends Scene {
 
         if (this.scenario.rivalOccupies(tile)) {
             this.clearHover();
+            const site = this.getSettlementAt(tile);
+            const knowledge = site ? this.chapter.siteKnowledge(site.id, visibility) : null;
             this.hud.showTooltip(
-                'Rival army',
+                knowledge ? `High Ward · ${knowledge.identity.name}` : 'High Ward detachment',
                 this.armySelected
                     ? 'Order Army I here to engage the rival.'
                     : 'Select Army I to engage the rival.',
@@ -2373,23 +2406,19 @@ export class Game extends Scene {
         }
 
         const settlement = this.hoveredSettlement;
-        const title = settlement
-            ? `${settlement.settlementType} · ${tile.terrain}`
-            : tile.terrain;
+        const political = settlement ? this.chapter.siteKnowledge(settlement.id, visibility) : null;
+        const title = political?.identity.name ?? tile.terrain;
         const detailParts = [
             `${tile.campaignZone} · ${formatCoordinates(tile.col, tile.row)}`,
             `Movement ${formatMovement(tile.movementCost)} · ` +
             `Defence ${formatDefence(tile.defenceModifier)}`
         ];
 
-        if (settlement) {
-            const controller = this.settlementControl
-                .get(settlement.id)?.controller ?? null;
-
+        if (settlement && political?.current) {
             detailParts.push(
                 `${SETTLEMENT_META[settlement.settlementType].description}.`
             );
-            detailParts.push(`Controller ${factionLabel(controller)}`);
+            detailParts.push(`Controller: ${charterFactionName(political.observation.controller)}`);
         } else if (!tile.traversable) {
             detailParts.push('Impassable to armies.');
         }
