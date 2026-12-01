@@ -6,11 +6,15 @@
   "scripts": {
     "compile": "hardhat compile",
     "test": "hardhat test --network hardhat",
-    "deploy:sepolia": "hardhat run scripts/deploy.cjs --network sepolia"
+    "test:smoke": "node --test checks/sepolia-smoke.mjs",
+    "deploy:sepolia": "hardhat run scripts/deploy.cjs --network sepolia",
+    "smoke:sepolia": "node scripts/sepolia-smoke.mjs"
   },
   "dependencies": {
     "@fhevm/solidity": "0.11.1",
-    "encrypted-types": "0.0.4"
+    "@zama-fhe/sdk": "3.9.0",
+    "encrypted-types": "0.0.4",
+    "viem": "2.58.8"
   },
   "devDependencies": {
     "@fhevm/hardhat-plugin": "0.4.2",

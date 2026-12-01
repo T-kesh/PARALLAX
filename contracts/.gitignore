@@ -2,5 +2,6 @@ artifacts/
 cache/
 fhevmTemp/
 deployments/
+smoke-runs/
 .env
 .env.*
