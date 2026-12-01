@@ -13,6 +13,10 @@ dist-ssr
 *.local
 agents.md
 
+.env
+.env.*
+!.env.example
+
 # Generated review captures and browser profiles
 .screenshots/
 
