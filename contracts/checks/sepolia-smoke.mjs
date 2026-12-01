@@ -132,6 +132,25 @@ describe('Sepolia smoke inputs', () => {
     });
 });
 
+describe('Campaign operator registration',()=>{
+    it('reads both roster orientations from the public snapshot and registers only once',async()=>{
+        for (const attacker of [true,false]) {
+            const variant={...run,playerAttacks:attacker,playerRoster:[0,2,1],rivalRoster:[1,0,2]};
+            const f=chain({child:zeroAddress,playerAttacks:attacker});
+            const original=f.client.readContract;
+            f.client.readContract=async q=>['playerRoster','rivalRoster'].includes(q.functionName)?
+                BigInt(variant[q.functionName][Number(q.args[0])]):original(q);
+            const deployment=await f.deployment();
+            await register(deployment,variant,async (_action,_to,_abi,_method,args)=>{
+                const setup=(await args())[2];
+                assert.equal(setup.playerAttacks,attacker);
+                assert.deepEqual(setup.playerRoster,[0n,2n,1n]);assert.deepEqual(setup.rivalRoster,[1n,0n,2n]);
+                f.state.child=child;
+            });
+            assert.equal((await register(deployment,variant,assert.fail)).address,child);
+        }
+    });
+});
 describe('Sepolia smoke state transitions', () => {
     it('will not encrypt or resubmit when a participant is already accepted', async () => {
         const battle = await findBattle(await chain({ playerSubmitted: true }).deployment(), run, child);
@@ -177,6 +196,10 @@ describe('Sepolia smoke state transitions', () => {
         await assert.rejects(finalize({ battle, independentBattle, transact: assert.fail, decrypt: assert.fail }), /RPCs disagree/);
         primary.state.finalizedOutcome = 1;
         await assert.rejects(finalize({ battle, independentBattle, transact: assert.fail, decrypt: assert.fail }), /controlled vector/);
+        for (const outcome of [0,1,2,3]) {
+            primary.state.finalizedOutcome=outcome;verifier.state.finalizedOutcome=outcome;
+            assert.equal(await finalize({battle, independentBattle, campaign:true,transact:assert.fail,decrypt:assert.fail}),outcome);
+        }
     });
 });
 

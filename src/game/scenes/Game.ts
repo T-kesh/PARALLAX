@@ -30,7 +30,12 @@ import {
     BROKEN_ROAD_CHARTER, CAMPAIGN_FACTIONS, bindCharterChapter, charterFactionName
 } from '../../world/CharterChapter.ts';
 import { CharterSession } from '../../world/CharterSession.ts';
-import type { BattleStance } from '../../world/Battle.ts';
+import { keccak256, stringToHex } from 'viem';
+import { CampaignSave, SaveConflict, type CampaignAction } from '../replay/CampaignSave.ts';
+import { LiveBattle, type LiveAction } from '../replay/LiveBattle.ts';
+import type { FrozenCampaign } from '../replay/CampaignRun.ts';
+import type { VerifiedReplay } from '../replay/SepoliaReplay.ts';
+import { decodeBattleOutcome, type BattleStance } from '../../world/Battle.ts';
 import type { BattleHudState } from '../ui/BattlePanel.ts';
 import { applyCharterReplay, prepareCharterReplay, REPLAY_QUERY } from '../replay/CharterReplay.ts';
 import {
@@ -131,6 +136,16 @@ export class Game extends Scene {
     private historicalReplay = false;
     private replayReady = false;
     private replayBusy = false;
+    private replayTerminal = false;
+    private save?: CampaignSave;
+    private saveError = '';
+    private resumeBattle = -1;
+    private live?: LiveBattle;
+    private invalidateScene = () => {
+        this.animationEpoch++;
+        this.live?.destroy();
+        window.removeEventListener('pagehide',this.invalidateScene);
+    };
     private replayMessage = '';
     private endTurnKeyHeld = false;
     private lastEndTurnInputAt = Number.NEGATIVE_INFINITY;
@@ -150,7 +165,9 @@ export class Game extends Scene {
     create() {
         this.animationEpoch++;
         this.historicalReplay = new URLSearchParams(window.location.search).get('replay') === REPLAY_QUERY;
+        this.save = undefined; this.live = undefined; this.saveError = ''; this.resumeBattle = -1;
         this.replayReady = false;
+        this.replayTerminal = false;
         this.replayBusy = false;
         this.replayMessage = 'Reconstructing the historical encounter.';
         if (this.movementController) {
@@ -176,6 +193,7 @@ export class Game extends Scene {
         this.cameras.main.setBackgroundColor('#0b1719');
         const worldBounds = this.generateWorld();
         if (this.historicalReplay) this.prepareHistoricalEncounter();
+        else this.restoreCampaign();
         this.createHud();
         this.createUiCamera();
         this.configureCamera(worldBounds.width, worldBounds.height);
@@ -189,8 +207,14 @@ export class Game extends Scene {
         this.input.keyboard?.on('keydown-T', this.handleEndTurnKeyDown, this);
         this.input.keyboard?.on('keyup-T', this.handleEndTurnKeyUp, this);
         this.input.keyboard?.on('keydown-R', this.handleRegionDebug, this);
+        window.addEventListener('pagehide',this.invalidateScene,{once:true});
+        this.events.once('destroy', this.invalidateScene, this);
         this.events.once('shutdown', this.handleShutdown, this);
         if (this.replayReady) void this.verifyHistoricalEncounter();
+        this.resumeLiveVerification();
+        if (!this.historicalReplay) this.time.addEvent({delay:30000,loop:true,callback:()=>{
+            if (this.live?.view.actions.includes('refresh') && !this.live.view.choose) void this.live.action('refresh');
+        }});
     }
 
     private generateWorld(): { width: number; height: number } {
@@ -1232,7 +1256,7 @@ export class Game extends Scene {
         this.refreshHud();
     }
 
-    private getSettlementAt(tile: MapTile): StrategicLocation | null {
+    private getSettlementAt(tile: Pick<MapTile,'col' | 'row'>): StrategicLocation | null {
         return this.locationsByCoordinate.get(
             this.tileKey(tile.col, tile.row)
         ) ?? null;
@@ -1414,13 +1438,15 @@ export class Game extends Scene {
     }
 
     private advanceArmyOrder() {
-        if (this.armyAnimating || !this.army.movementOrder) {
+        if (this.saveError || this.armyAnimating || !this.army.movementOrder) {
             return;
         }
 
         const preparation = this.scenario.preparePlayerStep();
 
         if (preparation.status === 'encounter') {
+            const hex = this.scenario.encounter!.contestedHex;
+            this.persist({kind:'contact',col:hex.col,row:hex.row});
             this.clearRecruitmentSelection();
             this.clearHover();
             this.drawArmyOrder();
@@ -1468,6 +1494,8 @@ export class Game extends Scene {
                         );
                     }
 
+                    if (stepResult?.status === 'moved') this.persist({kind:'step',col:this.army.position.col,row:this.army.position.row},
+                        ...(completion.turnReplenished ? [{kind:'round'} as const] : []));
                     if (completion.turnReplenished) {
                         const resolution =
                             this.roundLifecycle.completeQueuedMovementStep(
@@ -1578,6 +1606,7 @@ export class Game extends Scene {
         }
 
         if (result.status === 'resolved') {
+            this.persist({kind:'round'});
             this.applyRoundResolutionFeedback(result.resolution);
         } else {
             this.routeStatus =
@@ -1642,6 +1671,7 @@ export class Game extends Scene {
     private createHud() {
         this.hud = new Hud(this, {
             onBattleStance: (id, stance) => this.resolveEncounter(id, stance),
+            onLive: action => this.liveAction(action),
             onOpenReplay: () => {
                 const url = new URL(window.location.href);
                 url.searchParams.set('replay', REPLAY_QUERY);
@@ -1650,7 +1680,10 @@ export class Game extends Scene {
             onVerifyReplay: () => void this.verifyHistoricalEncounter(),
             onRematch: () => {
                 const phase = this.scenario.phase;
-                if (phase === 'victory' || phase === 'defeat') this.scene.restart();
+                if (phase === 'victory' || phase === 'defeat') {
+                    this.save?.write({version:1,actions:[]});
+                    this.scene.restart();
+                }
             },
             onEndTurn: () => this.handleEndTurn(),
             onCancelOrder: () => this.cancelArmyCommand(),
@@ -1798,9 +1831,140 @@ export class Game extends Scene {
     }
 
     private resolveEncounter(id: number, stance: BattleStance): void {
-        if (this.historicalReplay) return;
-        const resolution = this.scenario.resolveEncounter(id, stance);
+        if (this.historicalReplay || this.saveError) return;
+        if (this.live) {
+            void this.live.action(stance);
+            return;
+        }
+        let resolution: EncounterResolution | null;
+        try {
+            resolution = this.scenario.resolveEncounter(id, stance, result => {
+                const playerWon = result.winner === 'player';
+                const losses = playerWon ? result.playerLosses : result.rivalLosses;
+                this.save!.append({kind:'battle',outcome:Number(playerWon) + 2 * losses.length});
+            });
+        } catch {
+            this.saveError = 'Offline result could not be saved. Both armies are preserved. Check browser storage and reload.';
+            this.refreshHud();
+            return;
+        }
         if (resolution) this.finishBattle(resolution);
+    }
+
+    private resumeLiveVerification() { if (this.live) void this.live.action('refresh'); }
+
+    private persist(...actions: CampaignAction[]) {
+        if (!this.save || this.saveError) return;
+        try { this.save.append(...actions); }
+        catch { this.saveError = 'Campaign save failed. Play is paused. Free storage or reload the last saved checkpoint.'; }
+    }
+
+    private frozenCampaign(): FrozenCampaign {
+        const e = this.scenario.encounter;
+        if (!e || !this.save) throw new SaveConflict('Campaign encounter is unavailable.');
+        const actions = this.resumeBattle < 0 ? this.save.data.actions : this.save.data.actions.slice(0, this.resumeBattle);
+        const counts = (units: typeof e.playerUnits) => UNIT_ARCHETYPE_ORDER.map(a => units.find(u => u.unitType === a.id)?.quantity ?? 0);
+        const sites = [...this.settlementControl.getOwnershipSnapshot()].map(([id, owner]) =>
+            [id, owner, this.suppliesEconomy.getDevelopmentLevel(id)]);
+        const historyHash = keccak256(stringToHex(JSON.stringify([actions, this.army.position, this.army.remainingMovement,
+            this.scenario.rival.position, this.scenario.rival.remainingMovement, this.suppliesEconomy.getSupplies(), sites, this.chapter.history()])));
+        return {
+            chapter: BROKEN_ROAD_CHARTER.id, version: BROKEN_ROAD_CHARTER.version, seed: this.worldSeed, round: this.roundLifecycle.round,
+            contested: [e.contestedHex.col, e.contestedHex.row], attacker: e.attacker, playerRoster: counts(e.playerUnits),
+            rivalRoster: counts(e.rivalUnits), historyHash, objectiveClaimed: this.chapter.outcome().objectiveClaimed
+        };
+    }
+
+    private liveAction(action: LiveAction | 'begin') {
+        if (this.saveError || this.historicalReplay || !this.save || !this.scenario.encounter) return;
+        if (!this.live) this.live = new LiveBattle(this.save, () => this.frozenCampaign(), () => this.refreshHud(),
+            v => this.applyLive(v), () => { this.live?.destroy(); this.live = undefined; this.refreshHud(); });
+        if (action !== 'begin') void this.live.action(action);
+        else if (this.hud && this.sys.isActive()) this.refreshHud();
+    }
+
+    private applyLive(verified: VerifiedReplay) {
+        const encounter = this.scenario.encounter;
+        if (!this.save || !encounter || !this.save.data.live) throw new SaveConflict('Missing live encounter.');
+        if (JSON.stringify(this.frozenCampaign()) !== JSON.stringify(this.save.data.live.run.snapshot))
+            throw new SaveConflict('Campaign checkpoint differs from the registered encounter.');
+        const result = decodeBattleOutcome(encounter.id, verified.outcome, encounter.playerUnits, encounter.rivalUnits);
+        const resolution = this.scenario.applyEncounterResult(result, undefined, () => this.save!.recordResult(verified));
+        if (resolution) {
+            this.live?.destroy(); this.live = undefined;
+            this.finishBattle(resolution);
+            if (this.resumeBattle >= 0) {
+                try { this.restoreActions(this.resumeBattle + 1); }
+                catch { this.saveError = 'Incompatible campaign continuation. Original save preserved.'; }
+                this.resumeBattle = -1;
+                this.syncRestoredView(); this.refreshHud();
+            }
+        }
+    }
+
+    private restoreCampaign() {
+        try {
+            this.save = new CampaignSave(window.localStorage);
+            this.restoreActions(0);
+            if (this.save.data.live) {
+                if (!this.scenario.encounter || Boolean(this.save.data.live.applied) !== (this.resumeBattle >= 0))
+                    throw new SaveConflict('Saved encounter conflicts with campaign history.');
+                if (JSON.stringify(this.frozenCampaign()) !== JSON.stringify(this.save.data.live.run.snapshot))
+                    throw new SaveConflict('Frozen campaign history has changed.');
+                this.liveAction('begin');
+            }
+            this.syncRestoredView();
+        } catch { this.saveError = 'Incompatible campaign checkpoint or unavailable browser storage. Original save preserved.'; }
+    }
+    private syncRestoredView() {
+        const tile = this.hexGrid.get(this.army.position.col, this.army.position.row)!;
+        this.armyView.setPosition(tile.x, tile.y);
+        this.settlementRenderer.setControl(this.settlementControl.getControllers());
+        this.refreshVisibility(); this.drawArmyMarker();
+    }
+    private restoreActions(start: number) {
+        const data = this.save!.data;
+        const fail = () => { throw new SaveConflict('Incompatible campaign history.'); };
+        for (let i = start; i < data.actions.length; i++) {
+            const a = data.actions[i], phase = this.scenario.phase;
+            if (phase === 'victory' || phase === 'defeat' || (phase === 'encounter' && a.kind !== 'battle')) fail();
+            if (a.kind === 'battle') {
+                const e = this.scenario.encounter;
+                if (!e) throw new SaveConflict('Missing saved encounter.');
+                if (a.encounterId !== undefined) {
+                    if (!data.live?.applied || data.live.run.encounterId !== a.encounterId || data.live.applied.outcome !== a.outcome) fail();
+                    this.resumeBattle = i; return;
+                }
+                if (data.live) fail();
+                const r = decodeBattleOutcome(e.id, a.outcome, e.playerUnits, e.rivalUnits);
+                this.scenario.applyEncounterResult(r); this.chapter.recordBattle(r, this.roundLifecycle.round);
+            } else if (a.kind === 'step' || a.kind === 'contact') {
+                const target = this.hexGrid.getNeighbors(this.army.position).find(t => t.col === a.col && t.row === a.row);
+                if (!target || this.movementController.requestOrder(target).status !== 'found') fail();
+                const p = this.scenario.preparePlayerStep();
+                if (a.kind === 'contact') { if (p.status !== 'encounter') fail(); }
+                else if (p.status !== 'ready' || this.movementController.completeStep(p.step.id).stepResult?.status !== 'moved' ||
+                    this.army.position.col !== a.col || this.army.position.row !== a.row) fail();
+                this.refreshVisibility();
+            } else if (a.kind === 'round') {
+                if (this.roundLifecycle.requestEndTurn().status !== 'resolved') fail();
+            } else {
+                const site = this.getSettlementAt(this.army.position);
+                if (a.kind === 'claim' && site && !this.isContestedClaimBlocked(site)) {
+                    const claim = this.settlementControl.claim(site, this.claimArmyContext());
+                    if (claim.status !== 'claimed') fail();
+                    this.scenario.recordClaim(site.id); this.chapter.recordClaim(claim, this.roundLifecycle.round);
+                } else if (a.kind === 'recruit' && site) {
+                    const r = recruitUnits({
+                        site, army: this.recruitmentArmyContext(), unitType: a.unit, quantity: 1,
+                        controller: this.settlementControl.get(site.id)?.controller ?? null, composition: this.armyComposition, economy: this.suppliesEconomy
+                    });
+                    if (r.status !== 'recruited') fail();
+                    this.chapter.recordRecruitment(site.id, a.unit, this.roundLifecycle.round);
+                } else fail();
+            }
+            this.refreshPoliticalObservations();
+        }
     }
 
     private prepareHistoricalEncounter(): void {
@@ -1824,18 +1988,21 @@ export class Game extends Scene {
         this.refreshHud();
         try {
             const { readHistoricalBattle } = await import('../replay/SepoliaReplay.ts');
+            if (epoch !== this.animationEpoch) return;
             const verification = await readHistoricalBattle();
             if (epoch !== this.animationEpoch) return;
             if (verification.status !== 'verified') {
+                this.replayTerminal = verification.status === 'invalid';
                 this.replayMessage = verification.message;
                 return;
             }
             const resolution = applyCharterReplay(this.scenario, this.movementController, this.roundLifecycle,
                 verification, window.localStorage);
             if (resolution) this.finishBattle(resolution);
-        } catch {
+        } catch (error) {
             if (epoch === this.animationEpoch) {
-                this.replayMessage = 'The replay could not be verified or saved. Check connectivity and browser storage, then retry.';
+                this.replayTerminal = error instanceof Error && /differs|binding|Invalid historical/.test(error.message);
+                this.replayMessage = this.replayTerminal ? (error as Error).message : 'Browser storage or Sepolia verification is unavailable. Retry when available.';
             }
         } finally {
             if (epoch === this.animationEpoch) {
@@ -1859,7 +2026,7 @@ export class Game extends Scene {
         if (!battle) return '';
         const losses = battle.result.playerLosses.reduce((n, entry) => n + entry.quantity, 0);
         const rivalLosses = battle.result.rivalLosses.reduce((n, entry) => n + entry.quantity, 0);
-        const summary = this.historicalReplay ? 'Verified Sepolia replay. ' :
+        const summary = this.historicalReplay ? 'Verified Sepolia replay. ' : this.save?.data.live?.applied ? 'Verified Sepolia encounter. ' : !battle.playerStance ? 'Offline battle. ' :
             `You chose ${battle.playerStance}. Rival chose ${battle.rivalStance}. `;
         return summary +
             `Units lost — Army I: ${losses}, High Ward: ${rivalLosses}.`;
@@ -1867,8 +2034,10 @@ export class Game extends Scene {
 
     private buildBattleState(): BattleHudState {
         const phase = this.scenario.phase;
+        if (this.saveError) return {phase:'blocked',message:this.saveError,canRetry:false};
+        if (this.live && !this.scenario.lastBattle) return {phase:'live', ...this.live.view, encounterId:this.scenario.encounter?.id ?? 0};
         if (this.historicalReplay && !this.scenario.lastBattle) {
-            return { phase: 'replay', message: this.replayMessage, canRetry: this.replayReady && !this.replayBusy };
+            return { phase: 'replay', message: this.replayMessage, canRetry: this.replayReady && !this.replayBusy && !this.replayTerminal };
         }
         const objective = this.scenario.objective;
         const objectiveKnowledge = this.chapter.siteKnowledge(objective.id, this.visibilityState(objective));
@@ -1879,8 +2048,8 @@ export class Game extends Scene {
             return {
                 phase, encounterId: encounter.id,
                 message: encounter.attacker === 'player'
-                    ? 'The High Ward bars the road. Choose a stance to engage its detachment.'
-                    : 'The High Ward intercepted your army. Choose a stance to defend.'
+                    ? 'The High Ward bars the road. Choose a local stance or open a live battle.'
+                    : 'The High Ward intercepted your army. Choose a local stance or open a live battle.'
             };
         }
         if (phase === 'victory' || phase === 'defeat') {
@@ -2208,6 +2377,7 @@ export class Game extends Scene {
             return;
         }
 
+        this.persist({kind:'recruit',unit:result.unitType});
         if (site) this.chapter.recordRecruitment(site.id, result.unitType, this.roundLifecycle.round);
         // A successful confirmation consumes the choice. Any further
         // recruitment needs a fresh unit selection, which prevents a
@@ -2249,6 +2419,7 @@ export class Game extends Scene {
             `${settlement?.settlementType ?? 'Settlement'} claimed for the player.`;
         this.scenario.recordClaim(result.siteId);
         this.chapter.recordClaim(result, this.roundLifecycle.round);
+        this.persist({kind:'claim'});
         this.refreshPoliticalObservations();
         this.hud.showNotice(
             `${settlement?.settlementType ?? 'Settlement'} claimed for the player.`,
@@ -2695,7 +2866,8 @@ export class Game extends Scene {
     }
 
     private handleShutdown() {
-        this.animationEpoch++;
+        this.events.off('destroy', this.invalidateScene, this);
+        this.invalidateScene();
         this.armyAnimating = false;
         this.armySelected = false;
         this.selectedTile = null;

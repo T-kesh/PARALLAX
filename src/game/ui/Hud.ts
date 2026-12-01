@@ -50,7 +50,7 @@ export class Hud {
         this.tooltip = new Tooltip(scene);
         this.notice = new Notice(scene);
         this.battlePanel = new BattlePanel(scene, callbacks.onBattleStance, callbacks.onRematch,
-            callbacks.onOpenReplay, callbacks.onVerifyReplay);
+            callbacks.onOpenReplay, callbacks.onVerifyReplay, callbacks.onLive);
     }
 
     update(state: HudState): void {

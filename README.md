@@ -94,6 +94,29 @@ projection of the existing deployment manifest and smoke run records under
 `contracts/`. It contains the relevant ABI entries, deployment identity,
 encounter binding, and finalization transaction hash.
 
+### Live confidential campaign
+
+Use Node 24 or newer. Install from the root lockfile with `npm ci`, then run `npm run dev` and open `http://localhost:8080`. The regular campaign resumes the last committed action in this browser. An interrupted march resumes at the last completed hex. The ordinary campaign uses one writable tab per origin. A completed campaign offers an explicit rematch.
+
+At an encounter, the three stance buttons resolve an offline battle. **Live confidential battle** opens the Sepolia order interface. Connect a test wallet, use **Switch network** if needed, and export the public run file for the registrar. The browser binds the selected account, both armies, the attacking side, round, contested hex and campaign history before requesting any transaction. The registration deadline is 24 hours after preparation. Registration commits this campaign to its live encounter. High Ward uses the public Ward address in the deployment's historical run. Fund the Marshal wallet with Sepolia ETH for gas.
+
+The registrar, Ward and finalizer each use their existing role-specific environment from [the operator instructions](contracts/README.md). Keep signer configuration exclusively on the operator machines. Install the root and contracts lockfiles. With the public Sepolia RPC configured, run `npm --prefix contracts run compile -- --network sepolia` on the operator checkout. Hardhat's default local FHE mock produces a different runtime fingerprint. Exchange the public run file and the matching child record between operators; keep each role's transaction journals with that run. Never replace an unresolved journal.
+
+For a separately authorized **future** playtest, place the export in an existing operator run directory. From `contracts/`, set these paths to the manifest and actual exported filename in each role's PowerShell session.
+
+```powershell
+$manifest = 'deployments/sepolia-0x500971d816bC4E2e15Bc0669235DDc00fBEc554B.json'
+$runFile = 'smoke-runs/charter-<exported-id>.json'
+```
+
+1. The registrar independently reviews the public snapshot, sets `CHARTER_PLAYER_ADDRESS` and `CHARTER_WARD_ADDRESS` to the intended accounts, then runs `npm run smoke:sepolia -- register $manifest $runFile --resume --send`. The export already contains the run identity, so registration uses `--resume`.
+2. Once registration is finalized, the Marshal selects a stance in Phaser and confirms the single order transaction in the registered wallet. Check the network and canonical child in the wallet prompt. The Ward operator independently chooses its own `CHARTER_STANCE` (0 Assault, 1 Guard, 2 Maneuver) and runs `npm run smoke:sepolia -- ward $manifest $runFile --send`. Either order may arrive first.
+3. After both orders are accepted, the finalizer runs `npm run smoke:sepolia -- finalize $manifest $runFile --send`. This uses the existing compute and public-proof workflow. Run `npm run smoke:sepolia -- inspect $manifest $runFile` for an independent operator read.
+4. Use **Check status** or allow the waiting screen to refresh. The game discovers recent finalization events. If discovery is unavailable or the event is older than its search window, choose **Load receipt** and select the matching public `.finalize.N.json` transaction journal. The game verifies its receipt, event and finalized child on both RPCs before applying casualties. Claim Charter Post separately after a Marshal victory.
+5. After a refresh, the campaign restores its completed actions and verifies any live result again. An uncertain submission remains reserved until its slot is accepted or its nonce is demonstrably consumed at the agreed finalized block. A transaction with an unknown hash and unconsumed nonce can remain unresolved until expiry. Preserve the run and avoid replacement. After finalized evidence establishes expiry, **Back to local** archives the public encounter and resumes the offline battle with both armies intact.
+
+PublicNode and ethPandaOps corroborate the same finalized block. Separate endpoints do not establish separate upstream infrastructure. Unsupported hash-pinned reads leave the campaign pending. The wallet, rosters, attacker, timing and final outcome are public and may allow deductions about orders. Local saves are device-local and editable by the browser user. Registration requires an operator's independent approval of the supplied campaign context.
+
 Run validation:
 
 ```bash
@@ -113,7 +136,7 @@ milestone checklists.
 - One player army only
 - No settlement development controls despite development-ready economy data
 - No campaign setup or seed selection
-- Ordinary campaign progress lasts for the session. The historical replay has its own checkpoint.
+- Campaign saves are local to one browser origin. The historical replay has its own checkpoint.
 - Visibility is session-local and has one observation source
 - Fixed 1024×768 game layout, scaled to fit the browser
 

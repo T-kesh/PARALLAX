@@ -41,7 +41,11 @@ export function applyCharterReplay<T extends PathfindingTile>(
 ) {
     const encounter = scenario.encounter;
     if (!encounter) return null;
-    if (encounter.attacker !== 'player' || rounds.round !== 2 ||
+    if (BROKEN_ROAD_CHARTER.id !== 'broken-road-charter' || BROKEN_ROAD_CHARTER.version !== 1 ||
+        BROKEN_ROAD_CHARTER.world.seed !== 'parallax-alpha-002' || scenario.objective.id !== 'settlement-16-8' ||
+        movement.army.position.col !== 15 || movement.army.position.row !== 8 || movement.army.remainingMovement !== 4 ||
+        scenario.rival.position.col !== 16 || scenario.rival.position.row !== 8 || scenario.rival.remainingMovement !== 2 ||
+        encounter.attacker !== 'player' || rounds.round !== 2 ||
         encounter.contestedHex.col !== scenario.objective.col || encounter.contestedHex.row !== scenario.objective.row ||
         !sameUnitCounts(startingRoster, encounter.playerUnits) || !sameUnitCounts(startingRoster, encounter.rivalUnits)) {
         throw new Error('The campaign checkpoint differs from the historical encounter.');
@@ -50,6 +54,13 @@ export function applyCharterReplay<T extends PathfindingTile>(
         !/^[1-9]\d*$/.test(verification.finalizationBlock) ||
         !/^0x[0-9a-f]{64}$/i.test(verification.finalizationBlockHash)) {
         throw new Error('Invalid historical result.');
+    }
+    const { binding } = verification;
+    if (!binding || binding.chainId !== historical.chainId || binding.rulesVersion !== historical.rulesVersion ||
+        binding.registry !== historical.registry || binding.child !== historical.run.child ||
+        binding.runId !== historical.run.runId || binding.encounterId !== historical.run.encounterId ||
+        binding.commitment !== historical.run.snapshotCommitment || binding.transactionHash !== historical.run.finalizationHash) {
+        throw new Error('Verified encounter does not match the historical campaign binding.');
     }
     const result = decodeBattleOutcome(encounter.id, verification.outcome, encounter.playerUnits, encounter.rivalUnits);
     const saved = JSON.stringify({
@@ -60,9 +71,9 @@ export function applyCharterReplay<T extends PathfindingTile>(
             rivalPosition: scenario.rival.position, rivalMovement: scenario.rival.remainingMovement
         },
         applied: {
-            chainId: historical.chainId, registry: historical.registry, rulesVersion: historical.rulesVersion,
-            runId: historical.run.runId, encounterId: historical.run.encounterId, child: historical.run.child,
-            transactionHash: historical.run.finalizationHash, outcome: verification.outcome,
+            chainId: binding.chainId, registry: binding.registry, rulesVersion: binding.rulesVersion,
+            runId: binding.runId, encounterId: binding.encounterId, child: binding.child,
+            transactionHash: binding.transactionHash, outcome: verification.outcome,
             block: verification.finalizationBlock, blockHash: verification.finalizationBlockHash.toLowerCase()
         }
     });

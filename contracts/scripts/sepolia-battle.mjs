@@ -61,6 +61,13 @@ export async function createRun(deployment, player, rival) {
 }
 
 export async function validateRun(deployment, run) {
+    if (run?.format !== undefined) {
+        check(run.format === 'parallax-campaign-v1', 'Unknown campaign run format.');
+        const { validateCampaignRun } = await import('../../src/game/replay/CampaignRun.ts');
+        run = validateCampaignRun(run);
+    } else {
+        check(run && !['playerRoster','rivalRoster','playerAttacks','snapshot'].some(key => key in run), 'Invalid legacy smoke record.');
+    }
     check(run?.chainId === sepolia.id && run.registry === deployment.registry && run.nonce === 0 &&
         hex(run.runId, 32) && hex(run.encounterId, 32) && hex(run.snapshotCommitment, 32) &&
         Number.isSafeInteger(run.deadline) && run.deadline > 0, 'Run record does not match this Sepolia deployment.');
@@ -93,12 +100,12 @@ export async function findBattle(deployment, run, recordedChild) {
         address: battleAddress, abi: deployment.encounterAbi, functionName, args, blockNumber
     });
     const fields = ['id', 'runId', 'rulesVersion', 'player', 'rival', 'deadline', 'snapshotCommitment', 'playerAttacks'];
-    const expected = [run.encounterId, run.runId, 1, run.player, run.rival, BigInt(run.deadline), run.snapshotCommitment, true];
+    const expected = [run.encounterId, run.runId, 1, run.player, run.rival, BigInt(run.deadline), run.snapshotCommitment, run.playerAttacks ?? true];
     const values = await Promise.all(fields.map(field => read(field)));
     check(expected.every((value, index) => value === values[index]), 'Child contract configuration differs from the run record.');
     const counts = await Promise.all(['playerRoster', 'rivalRoster'].flatMap(field =>
         ROSTER.map((_, index) => read(field, [BigInt(index)]))));
-    check(counts.every((count, index) => count === ROSTER[index % 3]), 'Child contract has unexpected rosters.');
+    check(counts.every((count, index) => count === BigInt((index < 3 ? run.playerRoster : run.rivalRoster)?.[index % 3] ?? ROSTER[index % 3])), 'Child contract has unexpected rosters.');
     return { address: battleAddress, abi: deployment.encounterAbi, read, client: deployment.client };
 }
 
@@ -119,7 +126,7 @@ export async function register(deployment, run, transact) {
     await transact('register', deployment.registry, deployment.abi, 'openEncounter', async () => [
         run.runId, BigInt(run.nonce), {
             player: run.player, rival: run.rival, snapshotCommitment: run.snapshotCommitment,
-            deadline: BigInt(run.deadline), playerAttacks: true, playerRoster: ROSTER, rivalRoster: ROSTER
+            deadline: BigInt(run.deadline), playerAttacks: run.playerAttacks ?? true, playerRoster: run.playerRoster?.map(BigInt) ?? ROSTER, rivalRoster: run.rivalRoster?.map(BigInt) ?? ROSTER
         }
     ]);
     const battle = await findBattle(deployment, run);
@@ -139,7 +146,7 @@ export async function submit({ command, battle, deadline, encrypt, transact }) {
     return confirmed;
 }
 
-export async function finalize({ battle, independentBattle, decrypt, transact }) {
+export async function finalize({ battle, independentBattle, decrypt, transact, campaign = false }) {
     let state = await battleState(battle);
     check(state.player && state.ward, 'Both participant orders must be accepted before finalization.');
     if (state.phase === PHASE.ready) {
@@ -165,6 +172,6 @@ export async function finalize({ battle, independentBattle, decrypt, transact })
     const result = await independentBattle.read('finalizedOutcome', [], verified.block);
     const primary = await battle.read('finalizedOutcome');
     check(primary === result, 'RPCs disagree on the finalized outcome.');
-    check(result === 3, `Finalized outcome ${result} differs from the controlled vector (3).`);
+    check(campaign ? Number.isInteger(result) && result >= 0 && result <= 3 : result === 3, `Finalized outcome ${result} differs from the controlled vector (3).`);
     return result;
 }

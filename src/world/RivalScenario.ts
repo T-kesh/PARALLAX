@@ -130,7 +130,7 @@ export class RivalScenario<T extends PathfindingTile> {
         }
     }
 
-    resolveEncounter(id: number, playerStance: BattleStance): EncounterResolution | null {
+    resolveEncounter(id: number, playerStance: BattleStance, beforeApply?: (result: BattleResult) => void): EncounterResolution | null {
         const encounter = this.encounterState;
         if (this.phase !== 'encounter' || encounter?.id !== id) {
             return null;
@@ -143,7 +143,7 @@ export class RivalScenario<T extends PathfindingTile> {
             player: { stance: playerStance, units: encounter.playerUnits },
             rival: { stance: rivalStance, units: encounter.rivalUnits }
         });
-        return this.applyEncounterResult(result, { playerStance, rivalStance });
+        return this.applyEncounterResult(result, { playerStance, rivalStance }, () => beforeApply?.(result));
     }
 
     applyEncounterResult(

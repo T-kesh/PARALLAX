@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { encodeAbiParameters, encodeEventTopics, keccak256 } from 'viem';
 import historical from '../src/game/replay/charter-battle.json' with { type: 'json' };
-import { verifyHistoricalBattle } from '../src/game/replay/SepoliaReplay.ts';
+import { verifyHistoricalBattle, readLiveState, verifyFinalBattle } from '../src/game/replay/SepoliaReplay.ts';
 import { applyCharterReplay, prepareCharterReplay, REPLAY_SAVE_KEY } from '../src/game/replay/CharterReplay.ts';
 import { createInitialArmyComposition } from '../src/world/ArmyComposition.ts';
 import { createArmy, ArmyMovementController } from '../src/world/ArmyMovement.ts';
@@ -19,7 +19,10 @@ import { WorldGenerator } from '../src/world/WorldGenerator.ts';
 const hash = byte => `0x${byte.repeat(64)}`;
 const finalizationBlock = 50n;
 const finalizationBlockHash = hash('1');
-const verified = { status: 'verified', outcome: 3, finalizationBlock: '50', finalizationBlockHash };
+const binding = { chainId: historical.chainId, registry: historical.registry, rulesVersion: historical.rulesVersion,
+    runId: historical.run.runId, encounterId: historical.run.encounterId, child: historical.run.child,
+    transactionHash: historical.run.finalizationHash, commitment: historical.run.snapshotCommitment };
+const verified = { binding, status: 'verified', outcome: 3, finalizationBlock: '50', finalizationBlockHash };
 const fixture = { ...historical, runtimeCodeHash: keccak256('0x01') };
 const { seed, width, height } = BROKEN_ROAD_CHARTER.world;
 const world = new WorldGenerator(seed).generate(width, height);
@@ -64,23 +67,24 @@ function mockRpc(overrides = {}) {
     const run = historical.run;
     return {
         getChainId: async () => overrides.chain ?? historical.chainId,
-        getCode: async () => overrides.code ?? '0x01',
+        getCode: async ({blockHash,requireCanonical}) => { assert.equal(blockHash, hash('2')); assert.equal(requireCanonical,true); if (overrides.unsupported) throw Error('unsupported'); return overrides.code ?? '0x01'; },
         getBlock: async ({ blockTag, blockNumber }) => blockTag === 'finalized'
             ? { number: overrides.finalized ?? 100n, hash: hash('2') }
-            : { number: blockNumber, hash: blockNumber === finalizationBlock ?
+            : { number: blockNumber, timestamp: 1n, transactions: [overrides.txAtIndex ?? run.finalizationHash], hash: blockNumber === finalizationBlock ?
                 (overrides.canonicalHash ?? finalizationBlockHash) : hash('2') },
         getTransactionReceipt: async ({ hash: tx }) => {
             assert.equal(tx, run.finalizationHash);
             if (overrides.fail) throw new Error('RPC is unavailable');
             return {
-                status: 'success', transactionHash: tx, blockNumber: finalizationBlock,
+                status: 'success', transactionIndex: 0, transactionHash: tx, blockNumber: finalizationBlock,
                 blockHash: finalizationBlockHash, to: run.child,
-                logs: [{ address: run.child, topics: encodeEventTopics({ abi: historical.abi.encounter, eventName: 'BattleFinalized' }),
+                logs: [{ removed: overrides.removed ?? false, transactionIndex: 0, transactionHash: tx, blockNumber: finalizationBlock, blockHash: overrides.logHash ?? finalizationBlockHash, address: run.child, topics: encodeEventTopics({ abi: historical.abi.encounter, eventName: 'BattleFinalized' }),
                     data: encodeAbiParameters([{ type: 'uint8' }], [overrides.event ?? 3]) }]
             };
         },
-        readContract: async ({ address, functionName, args, blockNumber }) => {
-            assert.ok(blockNumber >= finalizationBlock);
+        readContract: async ({ address, functionName, args, blockHash, requireCanonical }) => {
+            assert.equal(requireCanonical, true);
+            assert.equal(blockHash, hash('2'));
             if (['RULES_VERSION', 'registrar', 'encounterId', 'encounters'].includes(functionName)) {
                 assert.equal(address, historical.registry);
                 if (functionName === 'encounters') assert.equal(args[0], run.encounterId);
@@ -130,6 +134,7 @@ describe('Historical Charter campaign application', () => {
         const encounter = campaign.scenario.encounter;
         const before = campaign.composition.snapshot();
         const result = decodeBattleOutcome(encounter.id, 3, encounter.playerUnits, encounter.rivalUnits);
+        assert.throws(() => campaign.apply({ ...verified, binding: {...binding, child: historical.registry} }, replayStorage()), /binding/);
         assert.throws(() => campaign.apply({ ...verified, outcome: 4 }, replayStorage()), /Invalid historical result/);
         assert.throws(() => campaign.scenario.applyEncounterResult({ ...result, rivalLosses: [{ unitType: 'cavalry', quantity: 1 }] }),
             /Invalid battle casualties/);
@@ -140,6 +145,17 @@ describe('Historical Charter campaign application', () => {
         assert.equal(campaign.scenario.rivalAlive, true);
         assert.equal(campaign.scenario.phase, 'encounter');
         assert.deepEqual(campaign.chapter.history(), []);
+    });
+
+    it('preserves evidence after an interruption between storage and applying armies, and refuses a drifted checkpoint',()=>{
+        const campaign=createCampaign(),storage=replayStorage();
+        const interrupted={getItem:k=>storage.getItem(k),setItem:(k,v)=>{storage.setItem(k,v);throw Error('interrupted');}};
+        assert.throws(()=>campaign.apply(verified,interrupted),/interrupted/);
+        assert.equal(campaign.composition.totalUnits,3);
+        const fresh=createCampaign();fresh.apply(verified,storage);
+        assert.equal(fresh.composition.totalUnits,2);assert.equal(storage.writes,1);
+        const drift=createCampaign();drift.army.remainingMovement--;
+        assert.throws(()=>drift.apply(verified,replayStorage()),/checkpoint/);
     });
 
     it('keeps the offline resolver and its stance details available', () => {
@@ -154,11 +170,27 @@ describe('Historical Charter campaign application', () => {
 });
 
 describe('Historical Sepolia verification', () => {
+    it('classifies the full live lifecycle at canonical hashes and accepts every deployed outcome',async()=>{
+        for (const [phase,playerSubmitted,rivalSubmitted] of [[0,false,false],[0,true,false],[0,false,true],[1,true,true],[2,true,true],[3,true,true],[4,false,true]]) {
+            const clients=[mockRpc({read:{phase,playerSubmitted,rivalSubmitted}}),mockRpc({read:{phase,playerSubmitted,rivalSubmitted}})];
+            const status=await readLiveState(historical.run,clients,fixture);
+            assert.equal(status.status,'state',status.message);
+            assert.deepEqual([status.state.phase,status.state.playerOrder,status.state.wardOrder],[phase,playerSubmitted,rivalSubmitted]);
+        }
+        for(const outcome of [0,1,2,3]){
+            const rpc=()=>mockRpc({event:outcome,read:{finalizedOutcome:outcome,playerAttacks:false}});
+            assert.equal((await verifyFinalBattle(rpc(),rpc(),{...fixture,run:{...fixture.run,playerAttacks:false}})).outcome,outcome);
+        }
+    });
     it('verifies the receipt and agreement on the canonical child at the same finalized height', async () => {
         assert.deepEqual(await verifyHistoricalBattle(mockRpc(), mockRpc({ finalized: 90n }), fixture), verified);
     });
 
     for (const [name, overrides, reason] of [
+        ['removed log', {removed:true}, 'event metadata'],
+        ['transaction index', {txAtIndex:hash('3')}, 'canonical finalized blocks'],
+        ['expired encounter', {read:{phase:4,playerSubmitted:false}}, 'expired encounter'],
+        ['log metadata', { logHash: hash('3') }, 'event metadata'],
         ['chain', { chain: 1 }, 'wrong chain'],
         ['registry bytecode', { code: '0x02' }, 'registry bytecode'],
         ['registry registrar', { read: { registrar: historical.run.rival } }, 'registry identity'],
@@ -185,8 +217,9 @@ describe('Historical Sepolia verification', () => {
         assert.equal(tooEarly.status, 'pending');
         assert.match(tooEarly.message, /finality/);
         const unfinalized = await verifyHistoricalBattle(mockRpc(), mockRpc({ read: { phase: 2 } }), fixture);
-        assert.equal(unfinalized.status, 'pending');
-        assert.match(unfinalized.message, /finalized result/);
+        assert.equal(unfinalized.status, 'invalid');
+        assert.match(unfinalized.message, /contradicts/);
+        assert.equal((await verifyHistoricalBattle(mockRpc(),mockRpc({unsupported:true}),fixture)).status,'pending');
     });
 
     it('recovers after an RPC outage without applying a pending result', async () => {

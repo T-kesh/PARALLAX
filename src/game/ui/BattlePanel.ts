@@ -6,10 +6,13 @@ import { COLORS, DEPTH, MAP_VIEWPORT, TEXT, UI_LAYOUT } from './Theme.ts';
 import { UiButton } from './UiButton.ts';
 import { createUiText } from './UiText.ts';
 
+import type { LiveAction, LiveView } from '../replay/LiveBattle.ts';
+
 export type BattleHudState =
+    | ({phase:'live'; encounterId:number} & LiveView)
     | { phase: 'march' | 'secure-objective'; message: string }
     | { phase: 'encounter'; message: string; encounterId: number }
-    | { phase: 'replay'; message: string; canRetry: boolean }
+    | { phase: 'replay' | 'blocked'; message: string; canRetry: boolean }
     | { phase: 'victory' | 'defeat'; message: string };
 
 export interface ChapterHudState {
@@ -37,6 +40,8 @@ export class BattlePanel {
     private readonly rematch: UiButton;
     private readonly openReplay: UiButton;
     private readonly retryReplay: UiButton;
+    private readonly liveButtons: UiButton[];
+    private readonly liveChoice: UiButton;
     private readonly closeDossier: UiButton;
     private review: 'briefing' | 'dispatches' | null = 'briefing';
     private latest: { battle: BattleHudState; chapter: ChapterHudState } | null = null;
@@ -48,7 +53,8 @@ export class BattlePanel {
         choose: (id: number, stance: BattleStance) => void,
         restart: () => void,
         openReplay: () => void,
-        verifyReplay: () => void
+        verifyReplay: () => void,
+        onLive: (action: LiveAction | 'begin') => void
     ) {
         this.root = scene.add.container(0, 0).setDepth(DEPTH.notice + 1);
         const banner = scene.add.graphics();
@@ -80,7 +86,7 @@ export class BattlePanel {
         this.detail = createUiText(scene, 284, 302, '', {
             size: 13, wordWrapWidth: 455, lineSpacing: 3
         });
-        this.stanceHelp = createUiText(scene, 284, 374,
+        this.stanceHelp = createUiText(scene, 284, 357,
             'Assault beats Maneuver and favors Archers.\n' +
             'Guard beats Assault and favors Spear Infantry.\n' +
             'Maneuver beats Guard and favors Cavalry. Defenders win ties.',
@@ -95,9 +101,15 @@ export class BattlePanel {
         this.retryReplay = new UiButton(scene, 284, 475, 192, 42, 'Retry verification', verifyReplay, 'accent');
         this.closeDossier = new UiButton(scene, 284, 475, 152, 42, 'Begin campaign',
             () => this.setReview(null), 'accent');
+        this.liveChoice=new UiButton(scene,284,426,230,36,'Live confidential battle',()=>onLive('begin'));
+        this.liveButtons=Array.from({length:3},(_,i)=>new UiButton(scene,284+i*155,422,147,38,'',()=>{
+            const state=this.latest?.battle;
+            if(state?.phase==='live' && state.actions[i]) onLive(state.actions[i]);
+        }));
         this.modal.add([
             backdrop, modalHitArea, this.title, this.detail, this.stanceHelp,
             ...this.stanceButtons.map(button => button.container),
+            this.liveChoice.container,...this.liveButtons.map(b=>b.container),
             this.rematch.container, this.openReplay.container, this.retryReplay.container, this.closeDossier.container
         ]);
         this.root.add([banner, this.chapterTitle, this.briefing, this.dispatches.container, this.modal]);
@@ -105,12 +117,13 @@ export class BattlePanel {
 
     render(state: BattleHudState, chapter: ChapterHudState): void {
         this.latest = { battle: state, chapter };
-        const choosing = state.phase === 'encounter';
-        const replay = state.phase === 'replay';
+        const live = state.phase === 'live';
+        const choosing = state.phase === 'encounter' || (live && state.choose);
+        const replay = state.phase === 'replay' || state.phase === 'blocked';
         const ended = state.phase === 'victory' || state.phase === 'defeat';
-        const review = choosing || replay || ended ? null : this.review;
-        if (replay) this.review = null;
-        this.modalOpen = choosing || replay || ended || review !== null;
+        const review = live || choosing || replay || ended ? null : this.review;
+        if (replay || live) this.review = null;
+        this.modalOpen = live || choosing || replay || ended || review !== null;
         this.encounterId = choosing ? state.encounterId : null;
         this.chapterTitle.setText(chapter.briefing.title.toUpperCase());
         this.briefing.setText(this.modalOpen ? '' : state.message);
@@ -118,7 +131,15 @@ export class BattlePanel {
         this.dispatches.setVisible(!this.modalOpen);
         this.dispatches.setLabel(`Dispatches ${chapter.reports.length}`);
         this.modal.setVisible(this.modalOpen);
-        this.stanceHelp.setVisible(choosing);
+        this.stanceHelp.setVisible(state.phase==='encounter');
+        this.liveChoice.setVisible(state.phase==='encounter');
+        this.liveChoice.setEnabled(state.phase==='encounter');
+        const labels:Record<LiveAction,string>={connect:'Connect wallet',switch:'Switch network',refresh:'Check status',export:'Export run',receipt:'Load receipt',offline:'Back to local'};
+        this.liveButtons.forEach((button,i)=>{
+            const action=live?state.actions[i]:undefined;
+            button.setVisible(!!action);button.setEnabled(!!action);
+            if(action) button.setLabel(labels[action]);
+        });
         for (const button of this.stanceButtons) {
             button.setVisible(choosing);
             button.setEnabled(choosing);
@@ -151,7 +172,7 @@ export class BattlePanel {
             return;
         }
         if (this.modalOpen) {
-            this.title.setText(replay ? 'Sepolia battle replay' : choosing ? 'Battle encounter' :
+            this.title.setText(state.phase==='blocked' ? 'Campaign paused' : live ? 'Confidential battle' : replay ? 'Sepolia battle replay' : choosing ? 'Battle encounter' :
                 state.phase === 'victory' ? 'Victory' : 'Defeat');
             this.detail.setText(state.message);
         }

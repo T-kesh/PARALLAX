@@ -133,6 +133,7 @@ export interface HudState {
 }
 
 export interface HudCallbacks {
+    onLive: (action: import('../replay/LiveBattle.ts').LiveAction | 'begin') => void;
     onBattleStance: (encounterId: number, stance: BattleStance) => void;
     onOpenReplay: () => void;
     onVerifyReplay: () => void;

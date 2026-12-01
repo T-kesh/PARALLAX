@@ -232,7 +232,7 @@ export async function main(args, env) {
         if (state.phase === PHASE.finalized) {
             const result = await battle.read('finalizedOutcome', [], state.block);
             console.log(`Public finalized outcome ${result}`);
-            check(result === 3, 'Finalized outcome differs from the controlled vector (3).');
+            check(run.format ? Number.isInteger(result) && result >= 0 && result <= 3 : result === 3, 'Finalized outcome differs from the controlled vector (3).');
         }
         return;
     }
@@ -255,7 +255,7 @@ export async function main(args, env) {
 
     const independent = await verifyDeployment(readClient(settings.independent), manifest, abis);
     const independentBattle = await findBattle(independent, run, childAddress);
-    const result = await finalize({ battle, independentBattle, transact, decrypt: async handle => {
+    const result = await finalize({ battle, independentBattle, transact, campaign: Boolean(run.format), decrypt: async handle => {
         const proof = await zama(sdk => sdk.decryption.decryptPublicValues([handle]),
             'Zama public decryption is unavailable. Allow the result handle to propagate and rerun finalization.');
         check(hex(proof.abiEncodedClearValues, 32) && isProof(proof.decryptionProof),
