@@ -134,6 +134,8 @@ export interface HudState {
 
 export interface HudCallbacks {
     onBattleStance: (encounterId: number, stance: BattleStance) => void;
+    onOpenReplay: () => void;
+    onVerifyReplay: () => void;
     onRematch: () => void;
     onEndTurn: () => void;
     onCancelOrder: () => void;

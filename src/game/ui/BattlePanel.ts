@@ -9,6 +9,7 @@ import { createUiText } from './UiText.ts';
 export type BattleHudState =
     | { phase: 'march' | 'secure-objective'; message: string }
     | { phase: 'encounter'; message: string; encounterId: number }
+    | { phase: 'replay'; message: string; canRetry: boolean }
     | { phase: 'victory' | 'defeat'; message: string };
 
 export interface ChapterHudState {
@@ -34,6 +35,8 @@ export class BattlePanel {
     private readonly stanceHelp: Phaser.GameObjects.Text;
     private readonly stanceButtons: UiButton[];
     private readonly rematch: UiButton;
+    private readonly openReplay: UiButton;
+    private readonly retryReplay: UiButton;
     private readonly closeDossier: UiButton;
     private review: 'briefing' | 'dispatches' | null = 'briefing';
     private latest: { battle: BattleHudState; chapter: ChapterHudState } | null = null;
@@ -43,7 +46,9 @@ export class BattlePanel {
     constructor(
         scene: Phaser.Scene,
         choose: (id: number, stance: BattleStance) => void,
-        restart: () => void
+        restart: () => void,
+        openReplay: () => void,
+        verifyReplay: () => void
     ) {
         this.root = scene.add.container(0, 0).setDepth(DEPTH.notice + 1);
         const banner = scene.add.graphics();
@@ -86,12 +91,14 @@ export class BattlePanel {
             }, 'accent')
         );
         this.rematch = new UiButton(scene, 284, 475, 152, 42, 'Rematch', restart, 'accent');
+        this.openReplay = new UiButton(scene, 450, 475, 178, 42, 'Sepolia replay', openReplay);
+        this.retryReplay = new UiButton(scene, 284, 475, 192, 42, 'Retry verification', verifyReplay, 'accent');
         this.closeDossier = new UiButton(scene, 284, 475, 152, 42, 'Begin campaign',
             () => this.setReview(null), 'accent');
         this.modal.add([
             backdrop, modalHitArea, this.title, this.detail, this.stanceHelp,
             ...this.stanceButtons.map(button => button.container),
-            this.rematch.container, this.closeDossier.container
+            this.rematch.container, this.openReplay.container, this.retryReplay.container, this.closeDossier.container
         ]);
         this.root.add([banner, this.chapterTitle, this.briefing, this.dispatches.container, this.modal]);
     }
@@ -99,9 +106,11 @@ export class BattlePanel {
     render(state: BattleHudState, chapter: ChapterHudState): void {
         this.latest = { battle: state, chapter };
         const choosing = state.phase === 'encounter';
+        const replay = state.phase === 'replay';
         const ended = state.phase === 'victory' || state.phase === 'defeat';
-        const review = choosing || ended ? null : this.review;
-        this.modalOpen = choosing || ended || review !== null;
+        const review = choosing || replay || ended ? null : this.review;
+        if (replay) this.review = null;
+        this.modalOpen = choosing || replay || ended || review !== null;
         this.encounterId = choosing ? state.encounterId : null;
         this.chapterTitle.setText(chapter.briefing.title.toUpperCase());
         this.briefing.setText(this.modalOpen ? '' : state.message);
@@ -116,6 +125,10 @@ export class BattlePanel {
         }
         this.rematch.setVisible(ended);
         this.rematch.setEnabled(ended);
+        this.openReplay.setVisible(review === 'briefing');
+        this.openReplay.setEnabled(review === 'briefing');
+        this.retryReplay.setVisible(replay && state.canRetry);
+        this.retryReplay.setEnabled(replay && state.canRetry);
         this.closeDossier.setVisible(review !== null);
         this.closeDossier.setEnabled(review !== null);
         this.closeDossier.setLabel(review === 'briefing' ? 'Begin campaign' : 'Return to map');
@@ -138,7 +151,7 @@ export class BattlePanel {
             return;
         }
         if (this.modalOpen) {
-            this.title.setText(choosing ? 'Battle encounter' :
+            this.title.setText(replay ? 'Sepolia battle replay' : choosing ? 'Battle encounter' :
                 state.phase === 'victory' ? 'Victory' : 'Defeat');
             this.detail.setText(state.message);
         }

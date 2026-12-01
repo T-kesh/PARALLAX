@@ -2,7 +2,7 @@ import {
     ArmyMovementController, createArmy
 } from './ArmyMovement.ts';
 import { ArmyComposition, type ArmyUnitCount } from './ArmyComposition.ts';
-import { resolveBattle, type BattleResult, type BattleStance } from './Battle.ts';
+import { decodeBattleOutcome, resolveBattle, sameUnitCounts, type BattleResult, type BattleStance } from './Battle.ts';
 import type { HexCoordinate, HexGrid } from './HexGrid.ts';
 import type { PathfindingTile } from './HexPathfinding.ts';
 import type { StrategicLocation } from './StrategicLocations.ts';
@@ -29,14 +29,16 @@ export interface Encounter {
     readonly id: number;
     readonly contestedHex: Readonly<HexCoordinate>;
     readonly attacker: 'player' | 'rival';
+    readonly playerUnits: readonly ArmyUnitCount[];
+    readonly rivalUnits: readonly ArmyUnitCount[];
 }
 
 type ScenarioPhase = 'march' | 'encounter' | 'secure-objective' | 'victory' | 'defeat';
 
 export interface EncounterResolution {
     readonly result: BattleResult;
-    readonly playerStance: BattleStance;
-    readonly rivalStance: BattleStance;
+    readonly playerStance?: BattleStance;
+    readonly rivalStance?: BattleStance;
 }
 
 /** One fixed scenario on the existing campaign seed. */
@@ -138,12 +140,37 @@ export class RivalScenario<T extends PathfindingTile> {
             encounterId: id,
             contestedHex: encounter.contestedHex,
             attacker: encounter.attacker,
-            player: { stance: playerStance, units: this.playerComposition.getUnits() },
-            rival: { stance: rivalStance, units: this.rivalComposition.getUnits() }
+            player: { stance: playerStance, units: encounter.playerUnits },
+            rival: { stance: rivalStance, units: encounter.rivalUnits }
         });
-        this.playerComposition.applyCasualties(result.playerLosses);
-        this.rivalComposition.applyCasualties(result.rivalLosses);
-        this.resolution = { result, playerStance, rivalStance };
+        return this.applyEncounterResult(result, { playerStance, rivalStance });
+    }
+
+    applyEncounterResult(
+        result: BattleResult,
+        stances?: { playerStance: BattleStance; rivalStance: BattleStance },
+        beforeApply?: () => void
+    ): EncounterResolution | null {
+        const encounter = this.encounterState;
+        if (!encounter || result?.encounterId !== encounter.id) return null;
+        if ((result.winner !== 'player' && result.winner !== 'rival') ||
+            !sameUnitCounts(encounter.playerUnits, this.playerComposition.getUnits()) ||
+            !sameUnitCounts(encounter.rivalUnits, this.rivalComposition.getUnits())) {
+            throw new Error('Battle does not match the frozen encounter.');
+        }
+        const playerWon = result.winner === 'player';
+        const winnerLosses = playerWon ? result.playerLosses : result.rivalLosses;
+        if (!Array.isArray(winnerLosses) || winnerLosses.length > 1) throw new Error('Invalid winner casualties.');
+        const canonical = decodeBattleOutcome(encounter.id, Number(playerWon) + 2 * winnerLosses.length,
+            encounter.playerUnits, encounter.rivalUnits);
+        if (!sameUnitCounts(canonical.playerLosses, result.playerLosses) ||
+            !sameUnitCounts(canonical.rivalLosses, result.rivalLosses)) throw new Error('Invalid battle casualties.');
+
+        // Both casualty lists have been validated before either army or the save changes.
+        beforeApply?.();
+        this.playerComposition.applyCasualties(canonical.playerLosses);
+        this.rivalComposition.applyCasualties(canonical.rivalLosses);
+        this.resolution = { result: canonical, ...stances };
         this.encounterState = null;
         return this.resolution;
     }
@@ -163,7 +190,9 @@ export class RivalScenario<T extends PathfindingTile> {
         this.encounterState = Object.freeze({
             id: 1, // Each fresh scenario contains one decisive battle.
             contestedHex: Object.freeze({ ...hex }),
-            attacker
+            attacker,
+            playerUnits: this.playerComposition.getUnits(),
+            rivalUnits: this.rivalComposition.getUnits()
         });
     }
 }

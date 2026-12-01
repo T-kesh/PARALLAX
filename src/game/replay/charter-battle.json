@@ -1,0 +1,276 @@
+{
+  "chainId": 11155111,
+  "registry": "0x500971d816bC4E2e15Bc0669235DDc00fBEc554B",
+  "runtimeCodeHash": "0x5f0e69b0021530386c9bfc33ad0aca3c5b7af9def844768249247d04a9c07350",
+  "registrar": "0x329A31E1e66611816A048A7Bb791E3209969f2b3",
+  "rulesVersion": 1,
+  "abi": {
+    "registry": [
+      {
+        "inputs": [],
+        "name": "RULES_VERSION",
+        "outputs": [
+          {
+            "name": "",
+            "type": "uint32"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [
+          {
+            "name": "runId",
+            "type": "bytes32"
+          },
+          {
+            "name": "nonce",
+            "type": "uint64"
+          }
+        ],
+        "name": "encounterId",
+        "outputs": [
+          {
+            "name": "",
+            "type": "bytes32"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [
+          {
+            "name": "id",
+            "type": "bytes32"
+          }
+        ],
+        "name": "encounters",
+        "outputs": [
+          {
+            "name": "encounter",
+            "type": "address"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [],
+        "name": "registrar",
+        "outputs": [
+          {
+            "name": "",
+            "type": "address"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      }
+    ],
+    "encounter": [
+      {
+        "anonymous": false,
+        "inputs": [
+          {
+            "indexed": false,
+            "name": "outcome",
+            "type": "uint8"
+          }
+        ],
+        "name": "BattleFinalized",
+        "type": "event"
+      },
+      {
+        "inputs": [],
+        "name": "deadline",
+        "outputs": [
+          {
+            "name": "",
+            "type": "uint64"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [],
+        "name": "finalizedOutcome",
+        "outputs": [
+          {
+            "name": "",
+            "type": "uint8"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [],
+        "name": "id",
+        "outputs": [
+          {
+            "name": "",
+            "type": "bytes32"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [],
+        "name": "phase",
+        "outputs": [
+          {
+            "name": "",
+            "type": "uint8"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [],
+        "name": "player",
+        "outputs": [
+          {
+            "name": "",
+            "type": "address"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [],
+        "name": "playerAttacks",
+        "outputs": [
+          {
+            "name": "",
+            "type": "bool"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [
+          {
+            "name": "",
+            "type": "uint256"
+          }
+        ],
+        "name": "playerRoster",
+        "outputs": [
+          {
+            "name": "",
+            "type": "uint64"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [],
+        "name": "playerSubmitted",
+        "outputs": [
+          {
+            "name": "",
+            "type": "bool"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [],
+        "name": "rival",
+        "outputs": [
+          {
+            "name": "",
+            "type": "address"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [
+          {
+            "name": "",
+            "type": "uint256"
+          }
+        ],
+        "name": "rivalRoster",
+        "outputs": [
+          {
+            "name": "",
+            "type": "uint64"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [],
+        "name": "rivalSubmitted",
+        "outputs": [
+          {
+            "name": "",
+            "type": "bool"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [],
+        "name": "rulesVersion",
+        "outputs": [
+          {
+            "name": "",
+            "type": "uint32"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [],
+        "name": "runId",
+        "outputs": [
+          {
+            "name": "",
+            "type": "bytes32"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      },
+      {
+        "inputs": [],
+        "name": "snapshotCommitment",
+        "outputs": [
+          {
+            "name": "",
+            "type": "bytes32"
+          }
+        ],
+        "stateMutability": "view",
+        "type": "function"
+      }
+    ]
+  },
+  "run": {
+    "runId": "0x5bbb663ab7ccb536fa8e44b858da81a4ccb8baf64a525e5b86e58ea70fe791e9",
+    "nonce": 0,
+    "encounterId": "0xf112260700eef0c247c297b26eb76a3589f5ac896e85564a43fb232b4a311f64",
+    "child": "0x7f3C21291dfF5681dCebc105CFfcA7D371b62c6e",
+    "player": "0x737C475268C3251dd5CD9Be28913e664402e432a",
+    "rival": "0x2078Ec6F704bE3674a086a00a905cd227dE58957",
+    "deadline": 1796065164,
+    "snapshotCommitment": "0x40d94fe84319e78f67a6170f866ba7f93c426a7da878c8d704f1042b8b0fd130",
+    "finalizationHash": "0xf308102b337c3d6077daa50cfcbd07e0e84ae44ce43abc5b6f2cf5f93d9d6a53"
+  }
+}

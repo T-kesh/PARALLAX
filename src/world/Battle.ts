@@ -27,6 +27,31 @@ export interface BattleResult {
 
 export type BattleResolver = (input: BattleInput) => BattleResult;
 
+/** Decode the two result bits defined by CharterBattle rules version 1. */
+export function decodeBattleOutcome(
+    encounterId: number, outcome: number,
+    player: readonly ArmyUnitCount[], rival: readonly ArmyUnitCount[]
+): BattleResult {
+    if (!Number.isInteger(outcome) || outcome < 0 || outcome > 3) {
+        throw new Error('Invalid battle outcome.');
+    }
+    const playerWon = (outcome & 1) !== 0;
+    const suffersCasualty = (outcome & 2) !== 0;
+    const losses = suffersCasualty ? winningLosses(playerWon ? player : rival, 0n) : [];
+    if (suffersCasualty && !losses.length) throw new Error('Invalid winner casualty.');
+    return {
+        encounterId, winner: playerWon ? 'player' : 'rival',
+        playerLosses: playerWon ? losses : player,
+        rivalLosses: playerWon ? rival : losses
+    };
+}
+
+export function sameUnitCounts(first: readonly ArmyUnitCount[], second: readonly ArmyUnitCount[]): boolean {
+    return Array.isArray(second) && first.length === second.length && first.every((entry, index) =>
+        entry.unitType === second[index]?.unitType && entry.quantity === second[index]?.quantity
+    );
+}
+
 const POWER: Record<UnitTypeId, number> = {
     'spear-infantry': 3, archer: 2, cavalry: 4
 };
