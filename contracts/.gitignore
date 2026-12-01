@@ -1,0 +1,6 @@
+artifacts/
+cache/
+fhevmTemp/
+deployments/
+.env
+.env.*
