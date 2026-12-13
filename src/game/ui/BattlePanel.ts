@@ -6,13 +6,10 @@ import { COLORS, DEPTH, MAP_VIEWPORT, TEXT, UI_LAYOUT } from './Theme.ts';
 import { UiButton } from './UiButton.ts';
 import { createUiText } from './UiText.ts';
 
-import type { LiveAction, LiveView } from '../replay/LiveBattle.ts';
-
 export type BattleHudState =
-    | ({phase:'live'; encounterId:number} & LiveView)
     | { phase: 'march' | 'secure-objective'; message: string }
     | { phase: 'encounter'; message: string; encounterId: number }
-    | { phase: 'replay' | 'blocked'; message: string; canRetry: boolean }
+    | { phase: 'blocked'; message: string }
     | { phase: 'victory' | 'defeat'; message: string };
 
 export interface ChapterHudState {
@@ -38,10 +35,6 @@ export class BattlePanel {
     private readonly stanceHelp: Phaser.GameObjects.Text;
     private readonly stanceButtons: UiButton[];
     private readonly rematch: UiButton;
-    private readonly openReplay: UiButton;
-    private readonly retryReplay: UiButton;
-    private readonly liveButtons: UiButton[];
-    private readonly liveChoice: UiButton;
     private readonly closeDossier: UiButton;
     private review: 'briefing' | 'dispatches' | null = 'briefing';
     private latest: { battle: BattleHudState; chapter: ChapterHudState } | null = null;
@@ -51,10 +44,7 @@ export class BattlePanel {
     constructor(
         scene: Phaser.Scene,
         choose: (id: number, stance: BattleStance) => void,
-        restart: () => void,
-        openReplay: () => void,
-        verifyReplay: () => void,
-        onLive: (action: LiveAction | 'begin') => void
+        restart: () => void
     ) {
         this.root = scene.add.container(0, 0).setDepth(DEPTH.notice + 1);
         const banner = scene.add.graphics();
@@ -74,82 +64,61 @@ export class BattlePanel {
         backdrop.fillStyle(COLORS.ink, 0.8);
         backdrop.fillRect(0, 0, UI_LAYOUT.width, UI_LAYOUT.height);
         backdrop.fillStyle(COLORS.panel, 1);
-        backdrop.fillRoundedRect(252, 220, 520, 328, 8);
+        backdrop.fillRoundedRect(252, 170, 520, 440, 8);
         backdrop.lineStyle(1, COLORS.brassDim);
-        backdrop.strokeRoundedRect(252, 220, 520, 328, 8);
+        backdrop.strokeRoundedRect(252, 170, 520, 440, 8);
         const modalHitArea = scene.add.zone(
             UI_LAYOUT.width / 2, UI_LAYOUT.height / 2, UI_LAYOUT.width, UI_LAYOUT.height
         ).setInteractive();
-        this.title = createUiText(scene, 284, 250, '', {
+        this.title = createUiText(scene, 284, 198, '', {
             size: 29, font: 'display', color: TEXT.accent
         });
-        this.detail = createUiText(scene, 284, 302, '', {
+        this.detail = createUiText(scene, 284, 250, '', {
             size: 13, wordWrapWidth: 455, lineSpacing: 3
         });
-        this.stanceHelp = createUiText(scene, 284, 357,
+        this.stanceHelp = createUiText(scene, 284, 355,
             'Assault beats Maneuver and favors Archers.\n' +
             'Guard beats Assault and favors Spear Infantry.\n' +
             'Maneuver beats Guard and favors Cavalry. Defenders win ties.',
             { size: 13, lineSpacing: 5, color: TEXT.secondary });
         this.stanceButtons = BATTLE_STANCES.map((stance, index) =>
-            new UiButton(scene, 284 + index * 155, 475, 138, 42, stance, () => {
+            new UiButton(scene, 284 + index * 155, 520, 138, 42, stance, () => {
                 if (this.encounterId !== null) choose(this.encounterId, stance);
             }, 'accent')
         );
-        this.rematch = new UiButton(scene, 284, 475, 152, 42, 'Rematch', restart, 'accent');
-        this.openReplay = new UiButton(scene, 450, 475, 178, 42, 'Sepolia replay', openReplay);
-        this.retryReplay = new UiButton(scene, 284, 475, 192, 42, 'Retry verification', verifyReplay, 'accent');
+        this.rematch = new UiButton(scene, 284, 475, 212, 42, 'New expedition', restart, 'accent');
         this.closeDossier = new UiButton(scene, 284, 475, 152, 42, 'Begin campaign',
             () => this.setReview(null), 'accent');
-        this.liveChoice=new UiButton(scene,284,426,230,36,'Live confidential battle',()=>onLive('begin'));
-        this.liveButtons=Array.from({length:3},(_,i)=>new UiButton(scene,284+i*155,422,147,38,'',()=>{
-            const state=this.latest?.battle;
-            if(state?.phase==='live' && state.actions[i]) onLive(state.actions[i]);
-        }));
         this.modal.add([
             backdrop, modalHitArea, this.title, this.detail, this.stanceHelp,
             ...this.stanceButtons.map(button => button.container),
-            this.liveChoice.container,...this.liveButtons.map(b=>b.container),
-            this.rematch.container, this.openReplay.container, this.retryReplay.container, this.closeDossier.container
+            this.rematch.container, this.closeDossier.container
         ]);
         this.root.add([banner, this.chapterTitle, this.briefing, this.dispatches.container, this.modal]);
     }
 
     render(state: BattleHudState, chapter: ChapterHudState): void {
         this.latest = { battle: state, chapter };
-        const live = state.phase === 'live';
-        const choosing = state.phase === 'encounter' || (live && state.choose);
-        const replay = state.phase === 'replay' || state.phase === 'blocked';
+        const encounter = state.phase === 'encounter';
+        const blocked = state.phase === 'blocked';
         const ended = state.phase === 'victory' || state.phase === 'defeat';
-        const review = live || choosing || replay || ended ? null : this.review;
-        if (replay || live) this.review = null;
-        this.modalOpen = live || choosing || replay || ended || review !== null;
-        this.encounterId = choosing ? state.encounterId : null;
+        const review = encounter || blocked || ended ? null : this.review;
+        if (blocked) this.review = null;
+        this.modalOpen = encounter || blocked || ended || review !== null;
+        this.encounterId = encounter ? state.encounterId : null;
         this.chapterTitle.setText(chapter.briefing.title.toUpperCase());
         this.briefing.setText(this.modalOpen ? '' : state.message);
         this.dispatches.setEnabled(!this.modalOpen);
         this.dispatches.setVisible(!this.modalOpen);
         this.dispatches.setLabel(`Dispatches ${chapter.reports.length}`);
         this.modal.setVisible(this.modalOpen);
-        this.stanceHelp.setVisible(state.phase==='encounter');
-        this.liveChoice.setVisible(state.phase==='encounter');
-        this.liveChoice.setEnabled(state.phase==='encounter');
-        const labels:Record<LiveAction,string>={connect:'Connect wallet',switch:'Switch network',refresh:'Check status',export:'Export run',receipt:'Load receipt',offline:'Back to local'};
-        this.liveButtons.forEach((button,i)=>{
-            const action=live?state.actions[i]:undefined;
-            button.setVisible(!!action);button.setEnabled(!!action);
-            if(action) button.setLabel(labels[action]);
-        });
+        this.stanceHelp.setVisible(encounter);
         for (const button of this.stanceButtons) {
-            button.setVisible(choosing);
-            button.setEnabled(choosing);
+            button.setVisible(encounter);
+            button.setEnabled(encounter);
         }
         this.rematch.setVisible(ended);
         this.rematch.setEnabled(ended);
-        this.openReplay.setVisible(review === 'briefing');
-        this.openReplay.setEnabled(review === 'briefing');
-        this.retryReplay.setVisible(replay && state.canRetry);
-        this.retryReplay.setEnabled(replay && state.canRetry);
         this.closeDossier.setVisible(review !== null);
         this.closeDossier.setEnabled(review !== null);
         this.closeDossier.setLabel(review === 'briefing' ? 'Begin campaign' : 'Return to map');
@@ -172,8 +141,11 @@ export class BattlePanel {
             return;
         }
         if (this.modalOpen) {
-            this.title.setText(state.phase==='blocked' ? 'Campaign paused' : live ? 'Confidential battle' : replay ? 'Sepolia battle replay' : choosing ? 'Battle encounter' :
-                state.phase === 'victory' ? 'Victory' : 'Defeat');
+            this.title.setText(
+                blocked ? 'Campaign paused'
+                    : encounter ? 'Battle engaged'
+                        : state.phase === 'victory' ? 'Chapter complete' : 'Defeat'
+            );
             this.detail.setText(state.message);
         }
     }

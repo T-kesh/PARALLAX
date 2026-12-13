@@ -1,6 +1,7 @@
 import type { HexCoordinate, HexGrid } from './HexGrid.ts';
 import type { CampaignZone, WorldTile } from './WorldGenerator.ts';
 import { SeededRandom } from './SeededRandom.ts';
+import type { FrontierPass } from './FrontierGeography.ts';
 
 export type SettlementType = 'Hamlet' | 'Village' | 'Town';
 
@@ -10,6 +11,22 @@ export interface StrategicLocation {
     settlementType: SettlementType;
     col: number;
     row: number;
+    readonly geography?: SettlementGeography;
+}
+
+export interface SettlementGeography {
+    readonly resources: readonly ('farmland' | 'timber' | 'freshwater' | 'fisheries')[];
+    readonly passIds: readonly number[];
+    readonly approaches: number;
+    readonly coastal: boolean;
+    readonly riverAccess: boolean;
+    readonly defensible: boolean;
+}
+
+interface FrontierPlacement {
+    basinMembership: ReadonlyMap<WorldTile, number>;
+    passes: readonly FrontierPass[];
+    reserved: readonly HexCoordinate[];
 }
 
 interface SettlementCandidate {
@@ -18,6 +35,7 @@ interface SettlementCandidate {
     accessibleNeighbors: number;
     riverAccess: boolean;
     routeAccess: boolean;
+    geography?: SettlementGeography;
 }
 
 const SETTLEMENT_SPACING: Record<SettlementType, number> = {
@@ -38,13 +56,14 @@ const SETTLEMENT_FALLBACKS: Record<
 export function generateStrategicLocations(
     seed: string | number,
     tiles: readonly WorldTile[],
-    grid: HexGrid<WorldTile>
+    grid: HexGrid<WorldTile>,
+    frontier?: FrontierPlacement
 ): StrategicLocation[] {
     const random = new SeededRandom(`${seed}-strategic-locations`);
     const candidates = tiles
         .filter(isSettlementTerrain)
         .sort(compareCoordinates)
-        .map(tile => createCandidate(tile, grid))
+        .map(tile => createCandidate(tile, grid, frontier))
         .filter((candidate): candidate is SettlementCandidate =>
             candidate !== undefined
         );
@@ -63,8 +82,22 @@ export function generateStrategicLocations(
         ...Array<SettlementType>(hamletSlots).fill('Hamlet')
     ];
     const locations: StrategicLocation[] = [];
+    const regionalCounts = new Map<string, number>();
+    const addLocation = (candidate: SettlementCandidate, type: SettlementType) => {
+        const { col, row, geographicRegionId } = candidate.tile;
+        locations.push({ id: `settlement-${col}-${row}`, kind: 'settlement', settlementType: type, col, row,
+            ...(candidate.geography && { geography: candidate.geography }) });
+        if (geographicRegionId !== null) {
+            regionalCounts.set(geographicRegionId, (regionalCounts.get(geographicRegionId) ?? 0) + 1);
+        }
+    };
+    for (const site of frontier?.reserved ?? []) {
+        const candidate = candidates.find(entry => entry.tile.col === site.col && entry.tile.row === site.row);
+        if (!candidate) throw new Error(`Unsuitable authored settlement at ${site.col},${site.row}.`);
+        addLocation(candidate, 'Hamlet');
+    }
 
-    for (const desiredType of desiredTypes) {
+    for (const desiredType of desiredTypes.slice(0, targetCount - locations.length)) {
         let selected: SettlementCandidate | undefined;
         let selectedType: SettlementType | undefined;
 
@@ -73,7 +106,8 @@ export function generateStrategicLocations(
                 candidates,
                 locations,
                 type,
-                random
+                random,
+                frontier ? regionalCounts : undefined
             );
 
             if (selected) {
@@ -86,13 +120,7 @@ export function generateStrategicLocations(
             continue;
         }
 
-        locations.push({
-            id: `settlement-${selected.tile.col}-${selected.tile.row}`,
-            kind: 'settlement',
-            settlementType: selectedType,
-            col: selected.tile.col,
-            row: selected.tile.row
-        });
+        addLocation(selected, selectedType);
     }
 
     return locations.sort(compareCoordinates);
@@ -120,7 +148,8 @@ function isSettlementTerrain(tile: WorldTile): boolean {
 
 function createCandidate(
     tile: WorldTile,
-    grid: HexGrid<WorldTile>
+    grid: HexGrid<WorldTile>,
+    frontier?: FrontierPlacement
 ): SettlementCandidate | undefined {
     if (
         !tile.traversable ||
@@ -149,14 +178,27 @@ function createCandidate(
     const riverAccess = hasRiverAccess(tile, neighbors);
     const routeAccess = tile.mountainPassId !== null ||
         neighbors.some(neighbor => neighbor.mountainPassId !== null);
+    const coastal = neighbors.some(neighbor => neighbor.terrain === 'Water');
+    const defensible = accessibleCount <= 4 && neighbors.some(neighbor => neighbor.terrain === 'Mountain');
+    const passIds = frontier?.passes.filter(pass => pass.approaches.some(approach =>
+        hexDistance(approach, tile) <= 1 && frontier.basinMembership.get(grid.get(approach.col, approach.row)!) === frontier.basinMembership.get(tile)
+    )).map(pass => pass.id);
+    const geography: SettlementGeography | undefined = passIds && {
+        resources: [
+            tile.terrain === 'Forest' ? 'timber' : 'farmland',
+            ...(riverAccess ? ['freshwater' as const] : []),
+            ...(coastal ? ['fisheries' as const] : [])
+        ],
+        passIds, approaches: accessibleCount, coastal, riverAccess, defensible
+    };
     const terrainScore = tile.terrain === 'Grassland' ? 1.2 : 1;
     const elevationScore = 1 -
         Math.min(1, Math.abs(tile.elevation - 0.58) / 0.42) * 0.45;
     const slopeScore = 1 - tile.slope * 0.55;
     const accessibilityScore = 0.55 + accessibleCount * 0.12;
     const movementScore = Math.max(0.75, 1.35 - meanNeighborCost * 0.25);
-    const geographicBonus = (riverAccess ? 0.22 : 0) +
-        (routeAccess ? 0.14 : 0);
+    const geographicBonus = (riverAccess ? 0.22 : 0) + (routeAccess ? 0.14 : 0) +
+        (geography ? Number(coastal) * 0.12 + Number(defensible) * 0.12 + Number(passIds!.length > 0) * 0.38 : 0);
 
     return {
         tile,
@@ -168,7 +210,8 @@ function createCandidate(
             geographicBonus,
         accessibleNeighbors: accessibleCount,
         riverAccess,
-        routeAccess
+        routeAccess,
+        geography
     };
 }
 
@@ -199,7 +242,8 @@ function selectCandidate(
     candidates: readonly SettlementCandidate[],
     locations: readonly StrategicLocation[],
     type: SettlementType,
-    random: SeededRandom
+    random: SeededRandom,
+    regionalCounts?: ReadonlyMap<string, number>
 ): SettlementCandidate | undefined {
     const minAccessibleNeighbors = type === 'Town'
         ? 4
@@ -230,7 +274,8 @@ function selectCandidate(
             type,
             candidate.tile.campaignZone
         );
-        const weight = candidate.score * regionWeight;
+        const count = regionalCounts?.get(candidate.tile.geographicRegionId ?? '') ?? 0;
+        const weight = regionalCounts ? candidate.score ** 3 / (1 + count) ** 2 : candidate.score * regionWeight;
 
         if (weight <= 0) {
             continue;

@@ -42,7 +42,8 @@ const COST_EPSILON = 0.0000001;
 export function generateGeographicRegions(
     seed: string | number,
     tiles: readonly WorldTile[],
-    grid: HexGrid<WorldTile>
+    grid: HexGrid<WorldTile>,
+    basins?: readonly WorldTile[][]
 ): GeographicRegion[] {
     for (const tile of tiles) {
         tile.geographicRegionId = null;
@@ -51,30 +52,48 @@ export function generateGeographicRegions(
     const landmasses = connectedLandmasses(tiles, grid);
     const regionSeeds: RegionSeed[] = [];
 
-    for (let landmassId = 0; landmassId < landmasses.length; landmassId++) {
-        const landmass = landmasses[landmassId];
-        const desiredCount = Math.max(
-            1,
-            Math.round(landmass.length / TARGET_REGION_SIZE)
-        );
-        const anchors = selectAnchors(
-            seed,
-            landmass,
-            desiredCount,
-            landmassId,
-            grid
-        );
+    if (basins) {
+        const landmassByTile = new Map(landmasses.flatMap((landmass, id) => landmass.map(tile => [tile, id] as const)));
+        for (const basin of basins) {
+            const landmassId = landmassByTile.get(basin[0])!;
+            // A large basin can support several coherent regions. Its lowlands grow together
+            // before any region is allowed to claim the dividing slopes.
+            for (const anchor of selectAnchors(seed, basin, Math.max(1, Math.round(basin.length / TARGET_REGION_SIZE)), landmassId, grid)) {
+                regionSeeds.push({ id: `geographic-region-${anchor.col}-${anchor.row}`, anchor, landmassId });
+            }
+        }
+        const seededLandmasses = new Set(regionSeeds.map(region => region.landmassId));
+        landmasses.forEach((landmass, landmassId) => {
+            if (seededLandmasses.has(landmassId)) return;
+            const anchor = landmass[0];
+            regionSeeds.push({ id: `geographic-region-${anchor.col}-${anchor.row}`, anchor, landmassId });
+        });
+    } else {
+        for (let landmassId = 0; landmassId < landmasses.length; landmassId++) {
+            const landmass = landmasses[landmassId];
+            const desiredCount = Math.max(
+                1,
+                Math.round(landmass.length / TARGET_REGION_SIZE)
+            );
+            const anchors = selectAnchors(
+                seed,
+                landmass,
+                desiredCount,
+                landmassId,
+                grid
+            );
 
-        for (const anchor of anchors) {
-            regionSeeds.push({
-                id: `geographic-region-${anchor.col}-${anchor.row}`,
-                anchor,
-                landmassId
-            });
+            for (const anchor of anchors) {
+                regionSeeds.push({
+                    id: `geographic-region-${anchor.col}-${anchor.row}`,
+                    anchor,
+                    landmassId
+                });
+            }
         }
     }
 
-    assignByGeographicCost(regionSeeds, grid);
+    assignByGeographicCost(regionSeeds, grid, Boolean(basins));
 
     return buildDefinitions(regionSeeds, tiles, grid);
 }
@@ -224,7 +243,8 @@ function chooseFarthest(
 
 function assignByGeographicCost(
     seeds: readonly RegionSeed[],
-    grid: HexGrid<WorldTile>
+    grid: HexGrid<WorldTile>,
+    growLowlandsFirst: boolean
 ): void {
     const count = grid.width * grid.height;
     const distances = new Float64Array(count);
@@ -241,46 +261,63 @@ function assignByGeographicCost(
         push(frontier, { tile: seed.anchor, regionIndex, cost: 0 });
     }
 
-    while (frontier.length > 0) {
-        const current = pop(frontier);
-        const currentIndex = coordinateIndex(current.tile, grid.height);
+    const grow = (lowlandsOnly: boolean) => {
+        while (frontier.length > 0) {
+            const current = pop(frontier);
+            const currentIndex = coordinateIndex(current.tile, grid.height);
 
-        if (
-            Math.abs(current.cost - distances[currentIndex]) > COST_EPSILON ||
-            current.regionIndex !== owners[currentIndex]
-        ) {
-            continue;
-        }
-
-        for (const neighbor of grid.getNeighbors(current.tile)) {
-            if (neighbor.terrain === 'Water') {
+            if (
+                Math.abs(current.cost - distances[currentIndex]) > COST_EPSILON ||
+                current.regionIndex !== owners[currentIndex]
+            ) {
                 continue;
             }
 
-            const neighborIndex = coordinateIndex(neighbor, grid.height);
-            const candidate = current.cost + crossingCost(
-                current.tile,
-                neighbor
-            );
-            const existing = distances[neighborIndex];
-            const improves = candidate < existing - COST_EPSILON;
-            const winsTie = Math.abs(candidate - existing) <= COST_EPSILON &&
-                (owners[neighborIndex] < 0 ||
-                    current.regionIndex < owners[neighborIndex]);
+            for (const neighbor of grid.getNeighbors(current.tile)) {
+                if (neighbor.terrain === 'Water' || (lowlandsOnly && neighbor.terrain === 'Mountain')) {
+                    continue;
+                }
 
-            if (!improves && !winsTie) {
-                continue;
+                const neighborIndex = coordinateIndex(neighbor, grid.height);
+                // Lowland ownership is fixed before spreading over the ridge.
+                if (!lowlandsOnly && growLowlandsFirst && neighbor.terrain !== 'Mountain') continue;
+                const candidate = current.cost + crossingCost(
+                    current.tile,
+                    neighbor
+                );
+                const existing = distances[neighborIndex];
+                const improves = candidate < existing - COST_EPSILON;
+                const winsTie = Math.abs(candidate - existing) <= COST_EPSILON &&
+                    (owners[neighborIndex] < 0 ||
+                        current.regionIndex < owners[neighborIndex]);
+
+                if (!improves && !winsTie) {
+                    continue;
+                }
+
+                distances[neighborIndex] = candidate;
+                owners[neighborIndex] = current.regionIndex;
+                push(frontier, {
+                    tile: neighbor,
+                    regionIndex: current.regionIndex,
+                    cost: candidate
+                });
             }
-
-            distances[neighborIndex] = candidate;
-            owners[neighborIndex] = current.regionIndex;
-            push(frontier, {
-                tile: neighbor,
-                regionIndex: current.regionIndex,
-                cost: candidate
-            });
         }
+    };
+    if (growLowlandsFirst) {
+        grow(true);
+        for (let col = 0; col < grid.width; col++) {
+            for (let row = 0; row < grid.height; row++) {
+                const tile = grid.get(col, row)!;
+                const owner = owners[coordinateIndex(tile, grid.height)];
+                if (owner >= 0) push(frontier, { tile, regionIndex: owner, cost: 0 });
+            }
+        }
+        // The second growth measures distance from the owned lowland boundaries.
+        for (let i = 0; i < count; i++) if (owners[i] >= 0) distances[i] = 0;
     }
+    grow(false);
 
     for (let col = 0; col < grid.width; col++) {
         for (let row = 0; row < grid.height; row++) {

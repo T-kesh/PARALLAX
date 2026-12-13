@@ -52,22 +52,25 @@ export class RivalScenario<T extends PathfindingTile> {
     private encounterState: Encounter | null = null;
     private resolution: EncounterResolution | null = null;
     private objectiveSecured = false;
+    readonly expedition: number;
 
     constructor(
         grid: HexGrid<T>,
         locations: readonly StrategicLocation[],
         playerMovement: ArmyMovementController<T>,
         playerComposition: ArmyComposition,
-        config: RivalScenarioConfig = M7_SCENARIO
+        config: RivalScenarioConfig = M7_SCENARIO,
+        expedition = 1
     ) {
         const objective = locations.find(site => site.id === config.objectiveId);
         if (!objective || !grid.get(objective.col, objective.row)?.traversable) {
             throw new Error('The first battle scenario requires its contested settlement.');
         }
+        this.expedition = expedition;
         this.objective = objective;
         this.playerMovement = playerMovement;
         this.playerComposition = playerComposition;
-        this.rival = createArmy('rival-army-1', config.rivalStart, config.rivalMovement, grid);
+        this.rival = createArmy(`rival-army-${expedition}`, config.rivalStart, config.rivalMovement, grid);
         if (sameHex(this.rival.position, playerMovement.army.position)) {
             throw new Error('The rival and player must have distinct starting hexes.');
         }
@@ -87,6 +90,7 @@ export class RivalScenario<T extends PathfindingTile> {
     get encounter(): Encounter | null { return this.encounterState; }
     get lastBattle(): EncounterResolution | null { return this.resolution; }
     get rivalAlive(): boolean { return this.rivalComposition.totalUnits > 0; }
+    get rivalUnits(): readonly ArmyUnitCount[] { return this.rivalComposition.getUnits(); }
 
     rivalOccupies(hex: HexCoordinate): boolean {
         return this.rivalAlive && sameHex(hex, this.rival.position);
@@ -188,7 +192,7 @@ export class RivalScenario<T extends PathfindingTile> {
         this.playerMovement.reset();
         this.rivalMovement.reset();
         this.encounterState = Object.freeze({
-            id: 1, // Each fresh scenario contains one decisive battle.
+            id: this.expedition, // One decisive battle per expedition.
             contestedHex: Object.freeze({ ...hex }),
             attacker,
             playerUnits: this.playerComposition.getUnits(),

@@ -48,6 +48,7 @@ export interface HudSettlementEconomy {
 }
 
 export interface HudSettlementContext {
+    coastalAccess?: boolean;
     political: CharterSiteKnowledge;
     riverAccess: boolean;
     passAccess: boolean;
@@ -133,10 +134,7 @@ export interface HudState {
 }
 
 export interface HudCallbacks {
-    onLive: (action: import('../replay/LiveBattle.ts').LiveAction | 'begin') => void;
     onBattleStance: (encounterId: number, stance: BattleStance) => void;
-    onOpenReplay: () => void;
-    onVerifyReplay: () => void;
     onRematch: () => void;
     onEndTurn: () => void;
     onCancelOrder: () => void;

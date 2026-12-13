@@ -1,7 +1,6 @@
 import * as Phaser from 'phaser';
 import { Scene } from 'phaser';
 import {
-    WorldGenerator,
     type WorldTile
 } from '../../world/WorldGenerator.ts';
 import type { StrategicLocation } from '../../world/StrategicLocations.ts';
@@ -27,17 +26,12 @@ import {
 import { SuppliesEconomy } from '../../world/SuppliesEconomy.ts';
 import { RivalScenario, type EncounterResolution } from '../../world/RivalScenario.ts';
 import {
-    BROKEN_ROAD_CHARTER, CAMPAIGN_FACTIONS, bindCharterChapter, charterFactionName
+    BROKEN_ROAD_CHARTER, CAMPAIGN_FACTIONS, bindCharterChapter, charterFactionName, generateCharterWorld
 } from '../../world/CharterChapter.ts';
 import { CharterSession } from '../../world/CharterSession.ts';
-import { keccak256, stringToHex } from 'viem';
-import { CampaignSave, SaveConflict, type CampaignAction } from '../replay/CampaignSave.ts';
-import { LiveBattle, type LiveAction } from '../replay/LiveBattle.ts';
-import type { FrozenCampaign } from '../replay/CampaignRun.ts';
-import type { VerifiedReplay } from '../replay/SepoliaReplay.ts';
+import { CampaignSave, SaveConflict, type CampaignAction } from '../CampaignSave.ts';
 import { decodeBattleOutcome, type BattleStance } from '../../world/Battle.ts';
 import type { BattleHudState } from '../ui/BattlePanel.ts';
-import { applyCharterReplay, prepareCharterReplay, REPLAY_QUERY } from '../replay/CharterReplay.ts';
 import {
     RoundLifecycle,
     createLocalRoundLifecycle,
@@ -45,7 +39,6 @@ import {
 } from '../../world/RoundLifecycle.ts';
 import { HexGrid } from '../../world/HexGrid.ts';
 import { findHexPath } from '../../world/HexPathfinding.ts';
-import { SeededRandom } from '../../world/SeededRandom.ts';
 import {
     ArmyMovementController,
     createArmy,
@@ -61,6 +54,8 @@ import { SettlementRenderer } from '../presentation/SettlementRenderer.ts';
 import { ArmyMarkerView } from '../presentation/ArmyMarkerView.ts';
 import { MapOverlays } from '../presentation/MapOverlays.ts';
 import { FogOfWarRenderer } from '../presentation/FogOfWarRenderer.ts';
+import { paintTerrain } from '../presentation/TerrainScenery.ts';
+import { WorldRoutes } from '../presentation/WorldRoutes.ts';
 import { RegionDebugRenderer } from
     '../presentation/RegionDebugRenderer.ts';
 import { visibilityPresentation } from '../presentation/VisibilityPresentation.ts';
@@ -95,7 +90,7 @@ export class Game extends Scene {
     private readonly originX = 80;
     private readonly originY = 80;
     private readonly worldSeed = BROKEN_ROAD_CHARTER.world.seed;
-    private readonly terrainTextureKey = `parallax-terrain-v2-${this.worldSeed}`;
+    private get terrainTextureKey() { return `parallax-relief-${this.worldSeed}-geo${this.save?.data.geographyVersion ?? 1}`; }
     private readonly minZoom = 0.36;
     private readonly maxZoom = 2.2;
 
@@ -113,6 +108,7 @@ export class Game extends Scene {
     private overlays!: MapOverlays;
     private settlementRenderer!: SettlementRenderer;
     private fogOfWar!: FogOfWarRenderer;
+    private worldRoutes!: WorldRoutes;
     private regionDebug!: RegionDebugRenderer;
     private armyView!: ArmyMarkerView;
     private rivalView!: ArmyMarkerView;
@@ -121,7 +117,6 @@ export class Game extends Scene {
     private hud!: Hud;
     private uiCamera!: Phaser.Cameras.Scene2D.Camera;
     private mapRenderables: Phaser.GameObjects.GameObject[] = [];
-    private artRandom!: SeededRandom;
     private army!: Army;
     private movementController!: ArmyMovementController<MapTile>;
     private armyVisibility!: ArmyVisibility;
@@ -133,20 +128,12 @@ export class Game extends Scene {
     private armySelected = false;
     private armyAnimating = false;
     private animationEpoch = 0;
-    private historicalReplay = false;
-    private replayReady = false;
-    private replayBusy = false;
-    private replayTerminal = false;
     private save?: CampaignSave;
     private saveError = '';
-    private resumeBattle = -1;
-    private live?: LiveBattle;
     private invalidateScene = () => {
         this.animationEpoch++;
-        this.live?.destroy();
-        window.removeEventListener('pagehide',this.invalidateScene);
+        window.removeEventListener('pagehide', this.invalidateScene);
     };
-    private replayMessage = '';
     private endTurnKeyHeld = false;
     private lastEndTurnInputAt = Number.NEGATIVE_INFINITY;
     private hoverRoutePreview: HudRoutePreview | null = null;
@@ -164,12 +151,8 @@ export class Game extends Scene {
 
     create() {
         this.animationEpoch++;
-        this.historicalReplay = new URLSearchParams(window.location.search).get('replay') === REPLAY_QUERY;
-        this.save = undefined; this.live = undefined; this.saveError = ''; this.resumeBattle = -1;
-        this.replayReady = false;
-        this.replayTerminal = false;
-        this.replayBusy = false;
-        this.replayMessage = 'Reconstructing the historical encounter.';
+        this.save = undefined;
+        this.saveError = '';
         if (this.movementController) {
             this.movementController.reset();
         }
@@ -191,9 +174,13 @@ export class Game extends Scene {
         this.selectedArmyId = null;
         this.recruitmentConfirmLocked = false;
         this.cameras.main.setBackgroundColor('#0b1719');
+        try {
+            this.save = new CampaignSave(window.localStorage, undefined, 2);
+        } catch {
+            this.saveError = 'Incompatible campaign checkpoint or unavailable browser storage. Original save preserved.';
+        }
         const worldBounds = this.generateWorld();
-        if (this.historicalReplay) this.prepareHistoricalEncounter();
-        else this.restoreCampaign();
+        if (this.save) this.restoreCampaign();
         this.createHud();
         this.createUiCamera();
         this.configureCamera(worldBounds.width, worldBounds.height);
@@ -207,19 +194,13 @@ export class Game extends Scene {
         this.input.keyboard?.on('keydown-T', this.handleEndTurnKeyDown, this);
         this.input.keyboard?.on('keyup-T', this.handleEndTurnKeyUp, this);
         this.input.keyboard?.on('keydown-R', this.handleRegionDebug, this);
-        window.addEventListener('pagehide',this.invalidateScene,{once:true});
+        window.addEventListener('pagehide', this.invalidateScene, { once: true });
         this.events.once('destroy', this.invalidateScene, this);
         this.events.once('shutdown', this.handleShutdown, this);
-        if (this.replayReady) void this.verifyHistoricalEncounter();
-        this.resumeLiveVerification();
-        if (!this.historicalReplay) this.time.addEvent({delay:30000,loop:true,callback:()=>{
-            if (this.live?.view.actions.includes('refresh') && !this.live.view.choose) void this.live.action('refresh');
-        }});
     }
 
     private generateWorld(): { width: number; height: number } {
-        const world = new WorldGenerator(this.worldSeed)
-            .generate(this.columns, this.rows);
+        const world = generateCharterWorld(this.save?.data.geographyVersion ?? 1);
         const boundChapter = bindCharterChapter(world);
         this.chapter = new CharterSession(boundChapter);
         const horizontalSpacing = this.hexSize * 1.5;
@@ -271,6 +252,7 @@ export class Game extends Scene {
             worldHeight / 2,
             this.terrainTextureKey
         ).setDepth(0);
+        this.worldRoutes = new WorldRoutes(this, this.tiles, this.hexGrid, world.locations, worldWidth, worldHeight);
 
         this.overlays = new MapOverlays(this);
         this.regionDebug = new RegionDebugRenderer(this, this.hexSize);
@@ -279,7 +261,9 @@ export class Game extends Scene {
         this.settlementRenderer = new SettlementRenderer(
             this,
             this.hexSize,
-            (col, row) => this.hexGrid.get(col, row)
+            (col, row) => this.hexGrid.get(col, row),
+            siteId => this.suppliesEconomy.getDevelopmentLevel(siteId),
+            boundChapter.objective.id
         );
         this.settlementRenderer.render(world.locations);
         this.settlementRenderer.setControl(
@@ -287,9 +271,10 @@ export class Game extends Scene {
         );
         this.createArmyMarker(boundChapter.chapter.playerStart, boundChapter.chapter.playerMovement);
         this.armyComposition = createInitialArmyComposition(this.army.id);
+        this.drawArmyMarker();
         this.scenario = new RivalScenario(
             this.hexGrid, world.locations, this.movementController, this.armyComposition,
-            boundChapter.chapter.scenario
+            boundChapter.chapter.scenario, this.save?.expedition ?? 1
         );
         const rival = this.scenario.rival;
         const rivalStart = this.hexGrid.get(rival.position.col, rival.position.row)!;
@@ -298,7 +283,7 @@ export class Game extends Scene {
             width: world.width,
             height: world.height
         });
-        this.fogOfWar = new FogOfWarRenderer(this, this.hexSize);
+        this.fogOfWar = new FogOfWarRenderer(this, this.tiles, this.hexSize, worldWidth, worldHeight);
         this.roundLifecycle = createLocalRoundLifecycle(
             this.movementController,
             this.settlementControl,
@@ -313,6 +298,7 @@ export class Game extends Scene {
         this.refreshVisibility();
         this.mapRenderables = [
             terrainImage,
+            ...this.worldRoutes.getRenderables(),
             ...this.regionDebug.getRenderables(),
             ...this.overlays.getRenderables(),
             ...this.settlementRenderer.getRenderables(),
@@ -340,847 +326,11 @@ export class Game extends Scene {
     }
 
     private bakeTerrainTexture(width: number, height: number) {
-        const texture = this.textures.createCanvas(
-            this.terrainTextureKey,
-            width,
-            height
-        );
-
-        if (!texture) {
-            throw new Error(`Unable to create terrain texture "${this.terrainTextureKey}".`);
-        }
-
-        this.paintTerrainField(texture.getContext(), width, height);
+        const texture = this.textures.createCanvas(this.terrainTextureKey, width, height);
+        if (!texture) throw new Error('Unable to allocate terrain texture.');
+        const settlements = new Set(this.tiles.filter(tile => this.getSettlementAt(tile)));
+        paintTerrain(texture.getContext(), width, height, this.tiles, this.hexSize, this.worldSeed, settlements);
         texture.refresh();
-
-        const details = this.add.graphics().setDepth(-1);
-        const hydrology = this.add.graphics().setDepth(-1);
-
-        this.artRandom = new SeededRandom(`${this.worldSeed}-terrain-art`);
-
-        for (const tile of this.tiles) {
-            if (tile.terrain === 'Water') {
-                this.drawWaterDetails(details, tile);
-            } else if (tile.terrain === 'Mountain') {
-                if (!tile.isMountainPass) {
-                    this.drawMountainRange(details, tile);
-                }
-            } else if (tile.terrain === 'Forest') {
-                this.drawForest(details, tile);
-            } else {
-                this.drawGrassDetails(details, tile);
-            }
-
-            if (
-                tile.terrain !== 'Water' &&
-                tile.terrain !== 'Mountain' &&
-                tile.elevation > 0.54
-            ) {
-                this.drawHill(details, tile);
-            }
-        }
-
-        this.drawMountainPasses(details);
-        this.drawShorelines(details);
-        this.drawRivers(hydrology);
-
-        details.generateTexture(this.terrainTextureKey, width, height);
-        hydrology.generateTexture(this.terrainTextureKey, width, height);
-
-        details.destroy();
-        hydrology.destroy();
-    }
-
-    private paintTerrainField(
-        context: CanvasRenderingContext2D,
-        width: number,
-        height: number
-    ) {
-        const colors = new Uint32Array(this.columns * this.rows);
-
-        for (const tile of this.tiles) {
-            const neighbors = this.getNeighborTiles(tile);
-            const forestNeighbors = neighbors.filter(
-                neighbor => neighbor.terrain === 'Forest'
-            ).length;
-            const coastNeighbors = neighbors.filter(
-                neighbor => neighbor.terrain !== 'Water'
-            ).length;
-
-            colors[this.tileKey(tile.col, tile.row)] = this.getTerrainColor(
-                tile,
-                forestNeighbors,
-                coastNeighbors
-            );
-        }
-
-        const image = context.createImageData(width, height);
-        const data = image.data;
-        const background = [20, 40, 45];
-        const horizontalSpacing = this.hexSize * 1.5;
-        const verticalSpacing = Math.sqrt(3) * this.hexSize;
-        const influenceRadius = this.hexSize * 1.8;
-        const influenceRadiusSquared = influenceRadius * influenceRadius;
-
-        for (let y = 0; y < height; y++) {
-            const pixelY = y + 0.5;
-
-            for (let x = 0; x < width; x++) {
-                const pixelX = x + 0.5;
-                const estimatedCol = Math.round(
-                    (pixelX - this.originX) / horizontalSpacing
-                );
-                let red = 0;
-                let green = 0;
-                let blue = 0;
-                let totalWeight = 0;
-
-                for (
-                    let col = estimatedCol - 1;
-                    col <= estimatedCol + 1;
-                    col++
-                ) {
-                    if (col < -1 || col > this.columns) {
-                        continue;
-                    }
-
-                    const columnOriginY = this.originY +
-                        (Math.abs(col % 2) === 1 ? verticalSpacing / 2 : 0);
-                    const estimatedRow = Math.round(
-                        (pixelY - columnOriginY) / verticalSpacing
-                    );
-
-                    for (
-                        let row = estimatedRow - 1;
-                        row <= estimatedRow + 1;
-                        row++
-                    ) {
-                        if (row < -1 || row > this.rows) {
-                            continue;
-                        }
-
-                        const tileX = this.originX + col * horizontalSpacing;
-                        const tileY = columnOriginY + row * verticalSpacing;
-                        const deltaX = pixelX - tileX;
-                        const deltaY = pixelY - tileY;
-                        const distanceSquared =
-                            deltaX * deltaX + deltaY * deltaY;
-
-                        if (distanceSquared >= influenceRadiusSquared) {
-                            continue;
-                        }
-
-                        const distance = Math.sqrt(distanceSquared);
-                        const weight = Math.pow(
-                            1 - distance / influenceRadius,
-                            2
-                        );
-                        const color = col >= 0 &&
-                            col < this.columns &&
-                            row >= 0 &&
-                            row < this.rows
-                            ? colors[this.tileKey(col, row)]
-                            : (background[0] << 16) |
-                                (background[1] << 8) |
-                                background[2];
-
-                        red += ((color >> 16) & 255) * weight;
-                        green += ((color >> 8) & 255) * weight;
-                        blue += (color & 255) * weight;
-                        totalWeight += weight;
-                    }
-                }
-
-                const offset = (y * width + x) * 4;
-
-                if (totalWeight > 0) {
-                    data[offset] = red / totalWeight;
-                    data[offset + 1] = green / totalWeight;
-                    data[offset + 2] = blue / totalWeight;
-                } else {
-                    data[offset] = background[0];
-                    data[offset + 1] = background[1];
-                    data[offset + 2] = background[2];
-                }
-
-                data[offset + 3] = 255;
-            }
-        }
-
-        context.putImageData(image, 0, 0);
-    }
-
-    private getTerrainColor(
-        tile: MapTile,
-        forestNeighbors: number,
-        coastNeighbors: number
-    ): number {
-        let color: number;
-
-        switch (tile.terrain) {
-            case 'Water':
-                color = this.mixColors(
-                    0x214d68,
-                    0x4e8f91,
-                    this.clamp(
-                        1 - tile.waterDepth + coastNeighbors * 0.035,
-                        0,
-                        1
-                    )
-                );
-                break;
-
-            case 'Forest':
-                color = this.mixColors(
-                    0x365a43,
-                    0x58764d,
-                    this.clamp(
-                        tile.elevation * 0.55 + forestNeighbors * 0.025,
-                        0,
-                        1
-                    )
-                );
-                break;
-
-            case 'Mountain':
-                color = this.mixColors(
-                    0x777b73,
-                    0x999486,
-                    this.clamp((tile.elevation - 0.58) * 2.8, 0, 1)
-                );
-                break;
-
-            case 'Grassland':
-                color = this.mixColors(
-                    0x6d8650,
-                    0x9a9b63,
-                    this.clamp((tile.elevation - 0.37) * 1.8, 0, 1)
-                );
-                break;
-        }
-
-        let gradientX = 0;
-        let gradientY = 0;
-        const neighbors = this.getNeighborTiles(tile);
-
-        for (const neighbor of neighbors) {
-            const dx = neighbor.x - tile.x;
-            const dy = neighbor.y - tile.y;
-            const distance = Math.hypot(dx, dy);
-            const rise = neighbor.elevation - tile.elevation;
-
-            gradientX += rise * dx / distance;
-            gradientY += rise * dy / distance;
-        }
-
-        if (neighbors.length > 0) {
-            gradientX /= neighbors.length;
-            gradientY /= neighbors.length;
-        }
-
-        const reliefLight = 0.96 +
-            (gradientX * 0.65 + gradientY * 0.75) * 2.8 -
-            tile.slope * 0.08;
-
-        return this.shadeColor(color, this.clamp(reliefLight, 0.76, 1.14));
-    }
-
-    private drawHill(graphics: Phaser.GameObjects.Graphics, tile: MapTile) {
-        const intensity = this.clamp((tile.elevation - 0.52) / 0.28, 0, 1);
-        const chance = tile.terrain === 'Mountain' ? 0.38 : 0.46;
-
-        if (this.artRandom.next() > chance) {
-            return;
-        }
-
-        const centerX = tile.x + this.artRandom.range(-3, 3);
-        const centerY = tile.y + this.artRandom.range(-3, 3);
-        const radiusX = this.artRandom.range(17, 26) + intensity * 4;
-        const radiusY = this.artRandom.range(8, 13) + intensity * 2;
-        const points = this.makeBlob(
-            centerX,
-            centerY,
-            radiusX,
-            radiusY,
-            7,
-            0.72,
-            1.15
-        );
-        const shadow = this.offsetPoints(points, 4, 5);
-        const surface = this.mixColors(
-            this.getPlainColor(tile),
-            0xb5b87a,
-            0.18 + intensity * 0.17
-        );
-        const center = [centerX, centerY];
-
-        graphics.fillStyle(0x263a2b, 0.36);
-        this.fillPolygon(graphics, shadow);
-        graphics.fillStyle(surface, 0.92);
-        this.fillPolygon(graphics, points);
-        graphics.fillStyle(this.shadeColor(surface, 1.14), 0.6);
-        this.fillPolygon(graphics, [
-            ...points.slice(0, 2),
-            ...center,
-            ...points.slice(-2)
-        ]);
-        graphics.fillStyle(this.shadeColor(surface, 0.72), 0.35);
-        this.fillPolygon(graphics, [
-            ...points.slice(2, 4),
-            ...center,
-            ...points.slice(1, 2)
-        ]);
-        graphics.lineStyle(1, 0xd7d9a1, 0.28);
-        this.strokeOpenPath(graphics, points.slice(0, 5));
-    }
-
-    private drawMountainRange(
-        graphics: Phaser.GameObjects.Graphics,
-        tile: MapTile
-    ) {
-        const mountainNeighbors = this.getNeighborTiles(tile).filter(
-            neighbor => neighbor.terrain === 'Mountain'
-        );
-        const hasHigherRidge = mountainNeighbors.some(
-            neighbor => neighbor.mountainFactor > tile.mountainFactor
-        );
-
-        if (hasHigherRidge) {
-            this.drawMountainShoulder(graphics, tile);
-            return;
-        }
-
-        const mainX = tile.x + this.artRandom.range(-10, 10);
-        const peakCount = tile.mountainFactor > 0.9 &&
-            this.artRandom.next() > 0.48
-            ? 2
-            : 1;
-
-        for (let peak = 0; peak < peakCount; peak++) {
-            const offset = peak === 0
-                ? 0
-                : this.artRandom.range(-18, 18);
-            const width = this.artRandom.range(16, 23);
-            const height = this.artRandom.range(27, 38) +
-                (tile.elevation - 0.65) * 34;
-            const x = mainX + offset;
-            const baseY = tile.y + this.artRandom.range(10, 17);
-            const tipY = baseY - height;
-            const leftX = x - width;
-            const rightX = x + width;
-            const centerY = baseY - height * 0.24;
-
-            graphics.fillStyle(0x303b37, 0.46);
-            this.fillPolygon(graphics, [
-                leftX + 4, baseY + 5,
-                x + 5, tipY + 4,
-                rightX + 7, baseY + 5,
-                x + 7, baseY + 7
-            ]);
-
-            graphics.fillStyle(0x85877d, 1);
-            this.fillPolygon(graphics, [
-                leftX, baseY,
-                x, tipY,
-                rightX, baseY,
-                x, baseY + 4
-            ]);
-
-            graphics.fillStyle(0xb5b3a2, 1);
-            this.fillPolygon(graphics, [
-                leftX, baseY,
-                x, tipY,
-                x, centerY
-            ]);
-
-            graphics.fillStyle(0x626963, 1);
-            this.fillPolygon(graphics, [
-                x, tipY,
-                rightX, baseY,
-                x, centerY
-            ]);
-
-            if (height > 43) {
-                graphics.fillStyle(0xd9d7c7, 0.9);
-                this.fillPolygon(graphics, [
-                    x - width * 0.31, tipY + height * 0.24,
-                    x, tipY,
-                    x + width * 0.2, tipY + height * 0.27,
-                    x, tipY + height * 0.19
-                ]);
-            }
-        }
-    }
-
-    private drawMountainShoulder(
-        graphics: Phaser.GameObjects.Graphics,
-        tile: MapTile
-    ) {
-        if (this.artRandom.next() > 0.62) {
-            return;
-        }
-
-        const x = tile.x + this.artRandom.range(-7, 7);
-        const y = tile.y + this.artRandom.range(-4, 5);
-        const width = this.artRandom.range(13, 21);
-        const height = this.artRandom.range(7, 13);
-        const ridgeX = x + this.artRandom.range(-width * 0.25, width * 0.25);
-        const ridgeY = y - height;
-        const points = [
-            x - width, y + height * 0.7,
-            x - width * 0.62, ridgeY + height * 0.18,
-            ridgeX, ridgeY,
-            x + width * 0.88, y + height * 0.45,
-            x + width * 0.55, y + height,
-            x - width * 0.42, y + height * 0.9
-        ];
-
-        graphics.fillStyle(0x303a37, 0.38);
-        this.fillPolygon(graphics, this.offsetPoints(points, 3, 4));
-        graphics.fillStyle(0x777d76, 0.82);
-        this.fillPolygon(graphics, points);
-        graphics.fillStyle(0xa6a697, 0.72);
-        this.fillPolygon(graphics, [
-            points[0], points[1],
-            points[2], points[3],
-            points[4], points[5],
-            x, y + height * 0.45
-        ]);
-        graphics.fillStyle(0x535e59, 0.72);
-        this.fillPolygon(graphics, [
-            points[4], points[5],
-            points[6], points[7],
-            points[8], points[9],
-            x, y + height * 0.45
-        ]);
-    }
-
-    private drawMountainPasses(graphics: Phaser.GameObjects.Graphics) {
-        const corridorTiles = this.tiles.filter(
-            tile => tile.mountainPassId !== null
-        );
-
-        for (const tile of corridorTiles) {
-            if (!tile.isMountainPass) {
-                continue;
-            }
-
-            graphics.fillStyle(0x797b60, 0.8);
-            this.fillPolygon(graphics, [
-                tile.x - 7, tile.y - 15,
-                tile.x + 5, tile.y - 14,
-                tile.x + 12, tile.y - 3,
-                tile.x + 8, tile.y + 13,
-                tile.x - 7, tile.y + 15,
-                tile.x - 12, tile.y + 2
-            ]);
-        }
-
-        for (const tile of corridorTiles) {
-            for (const neighbor of this.getNeighborTiles(tile)) {
-                if (
-                    neighbor.mountainPassId !== tile.mountainPassId ||
-                    this.tileKey(tile.col, tile.row) >=
-                        this.tileKey(neighbor.col, neighbor.row)
-                ) {
-                    continue;
-                }
-
-                graphics.lineStyle(10, 0x283e36, 0.82);
-                graphics.beginPath();
-                graphics.moveTo(tile.x, tile.y);
-                graphics.lineTo(neighbor.x, neighbor.y);
-                graphics.strokePath();
-
-                graphics.lineStyle(6, 0xa19165, 0.98);
-                graphics.beginPath();
-                graphics.moveTo(tile.x, tile.y);
-                graphics.lineTo(neighbor.x, neighbor.y);
-                graphics.strokePath();
-
-                graphics.lineStyle(1.1, 0xd5c48f, 0.82);
-                graphics.beginPath();
-                graphics.moveTo(tile.x, tile.y);
-                graphics.lineTo(neighbor.x, neighbor.y);
-                graphics.strokePath();
-            }
-        }
-    }
-
-    private drawForest(graphics: Phaser.GameObjects.Graphics, tile: MapTile) {
-        const forestNeighbors = this.getNeighborTiles(tile).filter(
-            neighbor => neighbor.terrain === 'Forest'
-        ).length;
-        const density = 1 + Math.floor(
-            forestNeighbors * 0.48 + tile.moisture * 1.8
-        );
-
-        for (let index = 0; index < density; index++) {
-            const x = tile.x + this.artRandom.range(-13, 13);
-            const y = tile.y + this.artRandom.range(-12, 12);
-            const size = this.artRandom.range(7, 12) +
-                (forestNeighbors > 3 ? 1 : 0);
-
-            this.drawTreeCanopy(graphics, x, y, size);
-        }
-    }
-
-    private drawTreeCanopy(
-        graphics: Phaser.GameObjects.Graphics,
-        x: number,
-        y: number,
-        size: number
-    ) {
-        const points = this.makeBlob(
-            x,
-            y,
-            size,
-            size * this.artRandom.range(0.7, 0.95),
-            8,
-            0.72,
-            1.16
-        );
-        const canopyColor = this.mixColors(
-            0x214b39,
-            0x52764a,
-            this.artRandom.next()
-        );
-
-        graphics.fillStyle(0x173328, 0.5);
-        graphics.fillEllipse(x + 2, y + 4, size * 2.05, size * 1.25);
-        graphics.fillStyle(0x183a2c, 1);
-        this.fillPolygon(graphics, this.offsetPoints(points, 1, 2));
-        graphics.fillStyle(canopyColor, 1);
-        this.fillPolygon(graphics, points);
-        graphics.fillStyle(this.shadeColor(canopyColor, 1.28), 0.7);
-        this.fillPolygon(graphics, [
-            ...points.slice(0, 2),
-            x - size * 0.08, y - size * 0.08,
-            ...points.slice(-2)
-        ]);
-        graphics.fillStyle(0xadc27a, 0.48);
-        graphics.fillEllipse(
-            x - size * 0.2,
-            y - size * 0.28,
-            size * 0.35,
-            size * 0.24
-        );
-    }
-
-    private drawGrassDetails(
-        graphics: Phaser.GameObjects.Graphics,
-        tile: MapTile
-    ) {
-        if (tile.elevation > 0.64 || this.artRandom.next() > 0.36) {
-            return;
-        }
-
-        const tufts = this.artRandom.int(1, 3);
-
-        for (let tuft = 0; tuft < tufts; tuft++) {
-            const x = tile.x + this.artRandom.range(-17, 17);
-            const y = tile.y + this.artRandom.range(-13, 13);
-            const color = this.artRandom.next() > 0.5
-                ? 0xc2b879
-                : 0xb5bd79;
-
-            graphics.lineStyle(1, color, 0.58);
-            graphics.beginPath();
-            graphics.moveTo(x, y + 3);
-            graphics.lineTo(x - 2, y - 2);
-            graphics.moveTo(x, y + 3);
-            graphics.lineTo(x + 1, y - 3);
-            graphics.moveTo(x, y + 3);
-            graphics.lineTo(x + 3, y - 1);
-            graphics.strokePath();
-        }
-    }
-
-    private drawWaterDetails(
-        graphics: Phaser.GameObjects.Graphics,
-        tile: MapTile
-    ) {
-        const marks = this.artRandom.int(1, 3);
-
-        for (let index = 0; index < marks; index++) {
-            const x = tile.x + this.artRandom.range(-14, 14);
-            const y = tile.y + this.artRandom.range(-12, 12);
-            const length = this.artRandom.range(4, 10);
-            const color = index % 2 === 0 ? 0x91c2b5 : 0x356f83;
-
-            graphics.lineStyle(this.artRandom.range(0.7, 1.2), color, 0.38);
-            graphics.beginPath();
-            graphics.moveTo(x - length / 2, y);
-            graphics.lineTo(x + length / 2, y - this.artRandom.range(-1, 1));
-            graphics.strokePath();
-        }
-    }
-
-    private drawShorelines(graphics: Phaser.GameObjects.Graphics) {
-        for (const tile of this.tiles) {
-            if (tile.terrain !== 'Water') {
-                continue;
-            }
-
-            for (const neighbor of this.getNeighborTiles(tile)) {
-                if (neighbor.terrain === 'Water') {
-                    continue;
-                }
-
-                const angle = Math.atan2(
-                    neighbor.y - tile.y,
-                    neighbor.x - tile.x
-                );
-                const firstAngle = angle - Math.PI / 6;
-                const secondAngle = angle + Math.PI / 6;
-                const radius = this.hexSize * 0.96;
-
-                graphics.lineStyle(
-                    1.35,
-                    tile.waterDepth > 0.58 ? 0x91c4b1 : 0xb0caa2,
-                    0.56
-                );
-                graphics.beginPath();
-                graphics.moveTo(
-                    tile.x + Math.cos(firstAngle) * radius,
-                    tile.y + Math.sin(firstAngle) * radius
-                );
-                graphics.lineTo(
-                    tile.x + Math.cos(secondAngle) * radius,
-                    tile.y + Math.sin(secondAngle) * radius
-                );
-                graphics.strokePath();
-            }
-        }
-    }
-
-    private drawRivers(graphics: Phaser.GameObjects.Graphics) {
-        for (const tile of this.tiles) {
-            if (!tile.riverTo) {
-                continue;
-            }
-
-            const downstream = this.hexGrid.get(
-                tile.riverTo.col,
-                tile.riverTo.row
-            );
-
-            if (!downstream) {
-                continue;
-            }
-
-            const width = 1.3 + tile.riverFlow * 2.2;
-            const upstream = this.getUpstreamRiver(tile);
-            const nextDownstream = downstream.riverTo
-                ? this.hexGrid.get(
-                    downstream.riverTo.col,
-                    downstream.riverTo.row
-                )
-                : undefined;
-
-            graphics.lineStyle(width + 1.4, 0x234f5a, 0.78);
-            graphics.beginPath();
-            graphics.moveTo(tile.x, tile.y);
-            this.drawRiverSegment(
-                graphics,
-                tile,
-                downstream,
-                upstream,
-                nextDownstream
-            );
-            graphics.strokePath();
-
-            graphics.lineStyle(width, 0x55969a, 0.96);
-            graphics.beginPath();
-            graphics.moveTo(tile.x, tile.y);
-            this.drawRiverSegment(
-                graphics,
-                tile,
-                downstream,
-                upstream,
-                nextDownstream
-            );
-            graphics.strokePath();
-
-            graphics.lineStyle(0.65, 0xa2c9b8, 0.65);
-            graphics.beginPath();
-            graphics.moveTo(tile.x, tile.y);
-            this.drawRiverSegment(
-                graphics,
-                tile,
-                downstream,
-                upstream,
-                nextDownstream
-            );
-            graphics.strokePath();
-        }
-    }
-
-    private drawRiverSegment(
-        graphics: Phaser.GameObjects.Graphics,
-        start: MapTile,
-        end: MapTile,
-        upstream?: MapTile,
-        nextDownstream?: MapTile
-    ) {
-        const startHandle = upstream
-            ? 1 / 6
-            : 1 / 3;
-        const endHandle = nextDownstream
-            ? 1 / 6
-            : 1 / 3;
-        const control1X = start.x +
-            (end.x - (upstream?.x ?? start.x)) * startHandle;
-        const control1Y = start.y +
-            (end.y - (upstream?.y ?? start.y)) * startHandle;
-        const control2X = end.x -
-            ((nextDownstream?.x ?? end.x) - start.x) * endHandle;
-        const control2Y = end.y -
-            ((nextDownstream?.y ?? end.y) - start.y) * endHandle;
-
-        for (let step = 1; step <= 6; step++) {
-            const t = step / 6;
-            const inverse = 1 - t;
-            const x =
-                inverse ** 3 * start.x +
-                3 * inverse ** 2 * t * control1X +
-                3 * inverse * t ** 2 * control2X +
-                t ** 3 * end.x;
-            const y =
-                inverse ** 3 * start.y +
-                3 * inverse ** 2 * t * control1Y +
-                3 * inverse * t ** 2 * control2Y +
-                t ** 3 * end.y;
-
-            graphics.lineTo(x, y);
-        }
-    }
-
-    private getUpstreamRiver(tile: MapTile): MapTile | undefined {
-        let upstream: MapTile | undefined;
-
-        for (const neighbor of this.getNeighborTiles(tile)) {
-            if (
-                neighbor.riverTo?.col === tile.col &&
-                neighbor.riverTo.row === tile.row &&
-                (!upstream || neighbor.riverFlow > upstream.riverFlow)
-            ) {
-                upstream = neighbor;
-            }
-        }
-
-        return upstream;
-    }
-
-    private fillPolygon(
-        graphics: Phaser.GameObjects.Graphics,
-        points: number[]
-    ) {
-        if (points.length < 6) {
-            return;
-        }
-
-        graphics.beginPath();
-        graphics.moveTo(points[0], points[1]);
-
-        for (let index = 2; index < points.length; index += 2) {
-            graphics.lineTo(points[index], points[index + 1]);
-        }
-
-        graphics.closePath();
-        graphics.fillPath();
-    }
-
-    private strokeOpenPath(
-        graphics: Phaser.GameObjects.Graphics,
-        points: number[]
-    ) {
-        if (points.length < 4) {
-            return;
-        }
-
-        graphics.beginPath();
-        graphics.moveTo(points[0], points[1]);
-
-        for (let index = 2; index < points.length; index += 2) {
-            graphics.lineTo(points[index], points[index + 1]);
-        }
-
-        graphics.strokePath();
-    }
-
-    private makeBlob(
-        x: number,
-        y: number,
-        radiusX: number,
-        radiusY: number,
-        sides: number,
-        minimumScale: number,
-        maximumScale: number
-    ): number[] {
-        const points: number[] = [];
-
-        for (let index = 0; index < sides; index++) {
-            const angle = -Math.PI / 2 + index * Math.PI * 2 / sides;
-            const radiusScale = this.artRandom.range(
-                minimumScale,
-                maximumScale
-            );
-
-            points.push(
-                x + Math.cos(angle) * radiusX * radiusScale,
-                y + Math.sin(angle) * radiusY * radiusScale
-            );
-        }
-
-        return points;
-    }
-
-    private offsetPoints(
-        points: number[],
-        offsetX: number,
-        offsetY: number
-    ): number[] {
-        const shifted: number[] = [];
-
-        for (let index = 0; index < points.length; index += 2) {
-            shifted.push(points[index] + offsetX, points[index + 1] + offsetY);
-        }
-
-        return shifted;
-    }
-
-    private getPlainColor(tile: MapTile): number {
-        return tile.terrain === 'Forest'
-            ? this.mixColors(0x365a43, 0x58764d, tile.elevation)
-            : this.mixColors(0x6d8650, 0x9a9b63, tile.elevation);
-    }
-
-    private shadeColor(color: number, amount: number): number {
-        const red = this.clamp(Math.round(((color >> 16) & 255) * amount), 0, 255);
-        const green = this.clamp(Math.round(((color >> 8) & 255) * amount), 0, 255);
-        const blue = this.clamp(Math.round((color & 255) * amount), 0, 255);
-
-        return (red << 16) | (green << 8) | blue;
-    }
-
-    private mixColors(first: number, second: number, amount: number): number {
-        const t = this.clamp(amount, 0, 1);
-        const red = Math.round(
-            ((first >> 16) & 255) * (1 - t) + ((second >> 16) & 255) * t
-        );
-        const green = Math.round(
-            ((first >> 8) & 255) * (1 - t) + ((second >> 8) & 255) * t
-        );
-        const blue = Math.round(
-            (first & 255) * (1 - t) + (second & 255) * t
-        );
-
-        return (red << 16) | (green << 8) | blue;
-    }
-
-    private getNeighborTiles(tile: MapTile): readonly MapTile[] {
-        return this.hexGrid.getNeighbors(tile);
     }
 
     private tileKey(col: number, row: number): number {
@@ -1393,7 +543,6 @@ export class Game extends Scene {
             start.x,
             start.y
         );
-        this.drawArmyMarker();
     }
 
     private drawArmyMarker() {
@@ -1404,7 +553,8 @@ export class Game extends Scene {
         this.armyView.update(
             this.army,
             this.armySelected,
-            this.armyAnimating
+            this.armyAnimating,
+            this.armyComposition.getUnits()
         );
     }
 
@@ -1671,20 +821,7 @@ export class Game extends Scene {
     private createHud() {
         this.hud = new Hud(this, {
             onBattleStance: (id, stance) => this.resolveEncounter(id, stance),
-            onLive: action => this.liveAction(action),
-            onOpenReplay: () => {
-                const url = new URL(window.location.href);
-                url.searchParams.set('replay', REPLAY_QUERY);
-                window.open(url.href, '_blank', 'noopener');
-            },
-            onVerifyReplay: () => void this.verifyHistoricalEncounter(),
-            onRematch: () => {
-                const phase = this.scenario.phase;
-                if (phase === 'victory' || phase === 'defeat') {
-                    this.save?.write({version:1,actions:[]});
-                    this.scene.restart();
-                }
-            },
+            onRematch: () => this.continueAfterChapter(),
             onEndTurn: () => this.handleEndTurn(),
             onCancelOrder: () => this.cancelArmyCommand(),
             onCenterArmy: () => this.centerOnArmy(),
@@ -1793,6 +930,7 @@ export class Game extends Scene {
         this.fogOfWar?.render(this.tiles, tile =>
             this.armyVisibility.visibility.getState(tile)
         );
+        this.worldRoutes?.render(this.tiles, tile => this.armyVisibility.visibility.getState(tile));
         this.regionDebug?.render(
             this.tiles,
             this.hexGrid,
@@ -1802,6 +940,7 @@ export class Game extends Scene {
     }
 
     private refreshPoliticalObservations(): void {
+        this.settlementRenderer?.refreshDevelopment();
         this.chapter.observe(
             this.roundLifecycle.round, this.armyVisibility.visibility,
             this.locationsByCoordinate.values(), this.hexGrid,
@@ -1820,7 +959,10 @@ export class Game extends Scene {
         const tile = this.hexGrid.get(rival.position.col, rival.position.row);
         const visible = this.scenario.rivalAlive && !!tile && this.isCurrentlyVisible(tile);
         this.rivalView.container.setVisible(visible);
-        if (visible && tile) this.rivalView.setPosition(tile.x, tile.y);
+        if (visible && tile) {
+            this.rivalView.setPosition(tile.x, tile.y);
+            this.rivalView.update(rival, false, false, this.scenario.rivalUnits);
+        }
         this.armyView.container.setVisible(this.armyComposition.totalUnits > 0);
     }
 
@@ -1831,27 +973,21 @@ export class Game extends Scene {
     }
 
     private resolveEncounter(id: number, stance: BattleStance): void {
-        if (this.historicalReplay || this.saveError) return;
-        if (this.live) {
-            void this.live.action(stance);
-            return;
-        }
+        if (this.saveError || this.scenario.encounter?.id !== id) return;
         let resolution: EncounterResolution | null;
         try {
             resolution = this.scenario.resolveEncounter(id, stance, result => {
                 const playerWon = result.winner === 'player';
                 const losses = playerWon ? result.playerLosses : result.rivalLosses;
-                this.save!.append({kind:'battle',outcome:Number(playerWon) + 2 * losses.length});
+                this.save!.append({ kind: 'battle', outcome: Number(playerWon) + 2 * losses.length });
             });
         } catch {
-            this.saveError = 'Offline result could not be saved. Both armies are preserved. Check browser storage and reload.';
+            this.saveError = 'Battle result could not be saved. Both armies are preserved. Check browser storage and reload.';
             this.refreshHud();
             return;
         }
         if (resolution) this.finishBattle(resolution);
     }
-
-    private resumeLiveVerification() { if (this.live) void this.live.action('refresh'); }
 
     private persist(...actions: CampaignAction[]) {
         if (!this.save || this.saveError) return;
@@ -1859,60 +995,22 @@ export class Game extends Scene {
         catch { this.saveError = 'Campaign save failed. Play is paused. Free storage or reload the last saved checkpoint.'; }
     }
 
-    private frozenCampaign(): FrozenCampaign {
-        const e = this.scenario.encounter;
-        if (!e || !this.save) throw new SaveConflict('Campaign encounter is unavailable.');
-        const actions = this.resumeBattle < 0 ? this.save.data.actions : this.save.data.actions.slice(0, this.resumeBattle);
-        const counts = (units: typeof e.playerUnits) => UNIT_ARCHETYPE_ORDER.map(a => units.find(u => u.unitType === a.id)?.quantity ?? 0);
-        const sites = [...this.settlementControl.getOwnershipSnapshot()].map(([id, owner]) =>
-            [id, owner, this.suppliesEconomy.getDevelopmentLevel(id)]);
-        const historyHash = keccak256(stringToHex(JSON.stringify([actions, this.army.position, this.army.remainingMovement,
-            this.scenario.rival.position, this.scenario.rival.remainingMovement, this.suppliesEconomy.getSupplies(), sites, this.chapter.history()])));
-        return {
-            chapter: BROKEN_ROAD_CHARTER.id, version: BROKEN_ROAD_CHARTER.version, seed: this.worldSeed, round: this.roundLifecycle.round,
-            contested: [e.contestedHex.col, e.contestedHex.row], attacker: e.attacker, playerRoster: counts(e.playerUnits),
-            rivalRoster: counts(e.rivalUnits), historyHash, objectiveClaimed: this.chapter.outcome().objectiveClaimed
-        };
-    }
-
-    private liveAction(action: LiveAction | 'begin') {
-        if (this.saveError || this.historicalReplay || !this.save || !this.scenario.encounter) return;
-        if (!this.live) this.live = new LiveBattle(this.save, () => this.frozenCampaign(), () => this.refreshHud(),
-            v => this.applyLive(v), () => { this.live?.destroy(); this.live = undefined; this.refreshHud(); });
-        if (action !== 'begin') void this.live.action(action);
-        else if (this.hud && this.sys.isActive()) this.refreshHud();
-    }
-
-    private applyLive(verified: VerifiedReplay) {
-        const encounter = this.scenario.encounter;
-        if (!this.save || !encounter || !this.save.data.live) throw new SaveConflict('Missing live encounter.');
-        if (JSON.stringify(this.frozenCampaign()) !== JSON.stringify(this.save.data.live.run.snapshot))
-            throw new SaveConflict('Campaign checkpoint differs from the registered encounter.');
-        const result = decodeBattleOutcome(encounter.id, verified.outcome, encounter.playerUnits, encounter.rivalUnits);
-        const resolution = this.scenario.applyEncounterResult(result, undefined, () => this.save!.recordResult(verified));
-        if (resolution) {
-            this.live?.destroy(); this.live = undefined;
-            this.finishBattle(resolution);
-            if (this.resumeBattle >= 0) {
-                try { this.restoreActions(this.resumeBattle + 1); }
-                catch { this.saveError = 'Incompatible campaign continuation. Original save preserved.'; }
-                this.resumeBattle = -1;
-                this.syncRestoredView(); this.refreshHud();
-            }
+    private continueAfterChapter() {
+        if (this.saveError || (this.scenario.phase !== 'victory' && this.scenario.phase !== 'defeat')) return;
+        if (!this.save || this.save.expedition !== this.scenario.expedition) return;
+        try { this.save.startNextExpedition(); }
+        catch {
+            this.saveError = 'Could not start a new expedition. The previous campaign is preserved. Reload to resume.';
+            this.refreshHud();
+            return;
         }
+        window.location.reload();
     }
 
     private restoreCampaign() {
+        if (!this.save) return;
         try {
-            this.save = new CampaignSave(window.localStorage);
             this.restoreActions(0);
-            if (this.save.data.live) {
-                if (!this.scenario.encounter || Boolean(this.save.data.live.applied) !== (this.resumeBattle >= 0))
-                    throw new SaveConflict('Saved encounter conflicts with campaign history.');
-                if (JSON.stringify(this.frozenCampaign()) !== JSON.stringify(this.save.data.live.run.snapshot))
-                    throw new SaveConflict('Frozen campaign history has changed.');
-                this.liveAction('begin');
-            }
             this.syncRestoredView();
         } catch { this.saveError = 'Incompatible campaign checkpoint or unavailable browser storage. Original save preserved.'; }
     }
@@ -1931,11 +1029,6 @@ export class Game extends Scene {
             if (a.kind === 'battle') {
                 const e = this.scenario.encounter;
                 if (!e) throw new SaveConflict('Missing saved encounter.');
-                if (a.encounterId !== undefined) {
-                    if (!data.live?.applied || data.live.run.encounterId !== a.encounterId || data.live.applied.outcome !== a.outcome) fail();
-                    this.resumeBattle = i; return;
-                }
-                if (data.live) fail();
                 const r = decodeBattleOutcome(e.id, a.outcome, e.playerUnits, e.rivalUnits);
                 this.scenario.applyEncounterResult(r); this.chapter.recordBattle(r, this.roundLifecycle.round);
             } else if (a.kind === 'step' || a.kind === 'contact') {
@@ -1967,55 +1060,11 @@ export class Game extends Scene {
         }
     }
 
-    private prepareHistoricalEncounter(): void {
-        try {
-            prepareCharterReplay(this.scenario, this.movementController, this.roundLifecycle, () => this.refreshVisibility());
-            const tile = this.hexGrid.get(this.army.position.col, this.army.position.row);
-            if (!tile) throw new Error('Historical army position is unavailable.');
-            this.armyView.setPosition(tile.x, tile.y);
-            this.drawArmyMarker();
-            this.replayReady = true;
-        } catch {
-            this.replayMessage = 'This version of the campaign cannot reconstruct the historical encounter.';
-        }
-    }
-
-    private async verifyHistoricalEncounter(): Promise<void> {
-        if (!this.historicalReplay || !this.replayReady || this.replayBusy || this.scenario.phase !== 'encounter') return;
-        const epoch = this.animationEpoch;
-        this.replayBusy = true;
-        this.replayMessage = 'Checking the encounter and finalized result with two Sepolia RPCs…';
-        this.refreshHud();
-        try {
-            const { readHistoricalBattle } = await import('../replay/SepoliaReplay.ts');
-            if (epoch !== this.animationEpoch) return;
-            const verification = await readHistoricalBattle();
-            if (epoch !== this.animationEpoch) return;
-            if (verification.status !== 'verified') {
-                this.replayTerminal = verification.status === 'invalid';
-                this.replayMessage = verification.message;
-                return;
-            }
-            const resolution = applyCharterReplay(this.scenario, this.movementController, this.roundLifecycle,
-                verification, window.localStorage);
-            if (resolution) this.finishBattle(resolution);
-        } catch (error) {
-            if (epoch === this.animationEpoch) {
-                this.replayTerminal = error instanceof Error && /differs|binding|Invalid historical/.test(error.message);
-                this.replayMessage = this.replayTerminal ? (error as Error).message : 'Browser storage or Sepolia verification is unavailable. Retry when available.';
-            }
-        } finally {
-            if (epoch === this.animationEpoch) {
-                this.replayBusy = false;
-                this.refreshHud();
-            }
-        }
-    }
-
     private finishBattle(resolution: EncounterResolution): void {
         this.chapter.recordBattle(resolution.result, this.roundLifecycle.round);
         this.refreshPoliticalObservations();
         this.updateArmyMarkers();
+        this.drawArmyMarker();
         this.drawArmyOrder();
         this.routeStatus = this.battleSummary();
         this.refreshHud();
@@ -2026,19 +1075,16 @@ export class Game extends Scene {
         if (!battle) return '';
         const losses = battle.result.playerLosses.reduce((n, entry) => n + entry.quantity, 0);
         const rivalLosses = battle.result.rivalLosses.reduce((n, entry) => n + entry.quantity, 0);
-        const summary = this.historicalReplay ? 'Verified Sepolia replay. ' : this.save?.data.live?.applied ? 'Verified Sepolia encounter. ' : !battle.playerStance ? 'Offline battle. ' :
-            `You chose ${battle.playerStance}. Rival chose ${battle.rivalStance}. `;
+        const summary = battle.playerStance
+            ? `You chose ${battle.playerStance}. Rival chose ${battle.rivalStance}. `
+            : 'Battle resolved. ';
         return summary +
             `Units lost — Army I: ${losses}, High Ward: ${rivalLosses}.`;
     }
 
     private buildBattleState(): BattleHudState {
         const phase = this.scenario.phase;
-        if (this.saveError) return {phase:'blocked',message:this.saveError,canRetry:false};
-        if (this.live && !this.scenario.lastBattle) return {phase:'live', ...this.live.view, encounterId:this.scenario.encounter?.id ?? 0};
-        if (this.historicalReplay && !this.scenario.lastBattle) {
-            return { phase: 'replay', message: this.replayMessage, canRetry: this.replayReady && !this.replayBusy && !this.replayTerminal };
-        }
+        if (this.saveError) return { phase: 'blocked', message: this.saveError };
         const objective = this.scenario.objective;
         const objectiveKnowledge = this.chapter.siteKnowledge(objective.id, this.visibilityState(objective));
         const location = objectiveKnowledge
@@ -2048,8 +1094,8 @@ export class Game extends Scene {
             return {
                 phase, encounterId: encounter.id,
                 message: encounter.attacker === 'player'
-                    ? 'The High Ward bars the road. Choose a local stance or open a live battle.'
-                    : 'The High Ward intercepted your army. Choose a local stance or open a live battle.'
+                    ? 'The High Ward bars the road. Choose your tactical stance for the engagement.'
+                    : 'The High Ward intercepted your army. Choose your tactical stance for the engagement.'
             };
         }
         if (phase === 'victory' || phase === 'defeat') {
@@ -2071,16 +1117,14 @@ export class Game extends Scene {
         if (phase === 'secure-objective') {
             return {
                 phase,
-                message: this.historicalReplay ?
-                    'Verified Sepolia replay. Army I lost one spear. March to Charter Post and claim it.' :
-                    `High Ward defeated. March to Charter Post${location} and select Claim Settlement.`
+                message: `High Ward defeated. March to Charter Post${location} and select Claim Settlement.`
             };
         }
         return {
             phase: 'march',
             message: objectiveKnowledge
                 ? `Defeat the High Ward and claim Charter Post${location}. Gold banners mark the Ward.`
-                : 'Scout north for Charter Post, or southwest to prepare at Tallywood.'
+                : 'Scout north for Charter Post, or prepare at Tallywood.'
         };
     }
 
@@ -2281,6 +1325,7 @@ export class Game extends Scene {
         return {
             political,
             riverAccess: political.observation.riverAccess,
+            coastalAccess: political.observation.coastalAccess,
             passAccess: political.observation.passAccess,
             approaches: political.observation.approaches,
             control: {
@@ -2383,6 +1428,7 @@ export class Game extends Scene {
         // recruitment needs a fresh unit selection, which prevents a
         // double-click from starting a second transaction.
         this.clearRecruitmentSelection();
+        this.drawArmyMarker();
         this.routeStatus =
             `${result.unitName} recruited for ${result.totalCost} Supplies. ` +
             `Balance ${result.remainingSupplies}.`;
@@ -2889,6 +1935,7 @@ export class Game extends Scene {
         this.settlementRenderer?.destroy();
         this.regionDebug?.destroy();
         this.fogOfWar?.destroy();
+        this.worldRoutes?.destroy();
         this.armyView?.destroy();
         this.rivalView?.destroy();
         if (this.uiCamera) {
@@ -2906,7 +1953,4 @@ export class Game extends Scene {
         this.input.keyboard?.off('keydown-R', this.handleRegionDebug, this);
     }
 
-    private clamp(value: number, min: number, max: number): number {
-        return Math.max(min, Math.min(max, value));
-    }
 }

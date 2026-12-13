@@ -15,6 +15,7 @@ interface SiteObservation {
     readonly source: 'Army I observation';
     readonly approaches: number;
     readonly riverAccess: boolean;
+    readonly coastalAccess: boolean;
     readonly passAccess: boolean;
 }
 
@@ -64,6 +65,7 @@ export class CharterSession {
                 riverAccess: tile.riverFlow > 0 || neighbors.some(neighbor =>
                     neighbor.riverFlow > 0 ||
                     (neighbor.riverTo?.col === site.col && neighbor.riverTo.row === site.row)),
+                coastalAccess: neighbors.some(neighbor => neighbor.terrain === 'Water'),
                 passAccess: tile.isMountainPass || neighbors.some(neighbor => neighbor.isMountainPass)
             };
             this.observations.set(site.id, Object.freeze(observation));

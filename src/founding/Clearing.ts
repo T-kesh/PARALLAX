@@ -1,0 +1,85 @@
+export interface Point { x: number; y: number }
+export type Kind = 'wagon' | 'fire' | 'dwelling' | 'garden' | 'yard';
+export type Plan = Exclude<Kind, 'wagon' | 'fire'>;
+export interface Building extends Point {
+    id: string; kind: Kind; turned: boolean; level: number; work: number; reserved: number; helped: boolean;
+}
+export const DEFINITIONS = {
+    wagon: { name: 'Supply wagon', cost: 0, width: 3, height: 2, effort: 0, capacity: 1, purpose: 'Inventory and the quartermaster’s ledger.' },
+    fire: { name: 'Cookfire', cost: 0, width: 1, height: 1, effort: 0, capacity: 1, purpose: 'Gather the household and welcome travellers.' },
+    dwelling: { name: 'Timber dwelling', cost: 4, width: 3, height: 2, effort: 3, capacity: 1, purpose: 'Two beds. A loft adds two more.' },
+    garden: { name: 'Kitchen garden', cost: 3, width: 3, height: 2, effort: 2, capacity: 2, purpose: 'Each gardener harvests 5 meals per shift.' },
+    yard: { name: 'Timber yard', cost: 3, width: 2, height: 2, effort: 2, capacity: 2, purpose: 'Each woodworker cuts 3 timber per shift.' }
+} as const;
+export const WIDTH = 26, HEIGHT = 21;
+export const EXIT = { x: 2, y: 11 }, GATHER = { x: 14, y: 12 }, WOOD = { x: 5, y: 7 };
+export const BERRIES = { x: 19, y: 9 }, BEDS = { x: 8, y: 14 };
+export const START = { x: 11.5, y: 11.5 };
+export const FIXED = [EXIT, GATHER, WOOD, BERRIES, BEDS];
+export const MEADOWS = [{ x: 15, y: 8 }, { x: 9, y: 15 }, { x: 14, y: 6 }, { x: 17, y: 14 }];
+export const TREES = [[2.5,5,210],[4,3.4,154],[19,2.5,181],[23.7,9,195],[24.1,15.4,182],[3,18.6,205],[21.8,19.2,193]] as const;
+export function project(p: Point): Point { return { x: 66 + p.x * 49 + (HEIGHT - p.y) * 12, y: 90 + p.y * 34 }; }
+export function unproject(p: Point): Point {
+    const y = (p.y - 90) / 34;
+    return { x: (p.x - 66 - (HEIGHT - y) * 12) / 49, y };
+}
+export function size(b: Pick<Building, 'kind' | 'turned'>) {
+    const d = DEFINITIONS[b.kind];
+    return b.turned ? { w: d.height, h: d.width } : { w: d.width, h: d.height };
+}
+export function door(b: Building): Point {
+    const { w, h } = size(b);
+    return b.turned ? { x: b.x - 1, y: b.y + h - 1 } : { x: b.x + Math.floor(w / 2), y: b.y + h };
+}
+export const centre = (p: Point) => ({ x: Math.floor(p.x) + 0.5, y: Math.floor(p.y) + 0.5 });
+export const cellId = (x: number, y: number) => Math.floor(x) + WIDTH * Math.floor(y);
+function meadow(x: number, y: number) {
+    return x >= 2 && x < WIDTH - 2 && y >= 3 && y < HEIGHT - 2 &&
+        !(x < 5 && y < 6) && !(x > 21 && y > 15);
+}
+export function occupancy(buildings: readonly Building[]) {
+    const grid = new Uint8Array(WIDTH * HEIGHT);
+    for (let y = 0; y < HEIGHT; y++) for (let x = 0; x < WIDTH; x++) grid[cellId(x, y)] = Number(meadow(x, y));
+    for (const [x,y] of TREES) grid[cellId(x,y)] = 0;
+    for (const x of [6,7]) grid[cellId(x,13)] = 0;
+    for (const b of buildings) {
+        const { w, h } = size(b);
+        for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) grid[cellId(b.x + i, b.y + j)] = 0;
+    }
+    return grid;
+}
+export function walkable(grid: Uint8Array, x: number, y: number) {
+    return x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT && grid[cellId(x, y)] === 1;
+}
+export function route(grid: Uint8Array, from: Point, to: Point): Point[] | null {
+    if (!walkable(grid, from.x, from.y) || !walkable(grid, to.x, to.y)) return null;
+    const first = cellId(from.x, from.y), last = cellId(to.x, to.y);
+    const prev = new Int16Array(grid.length).fill(-1);
+    const queue = [first]; prev[first] = first;
+    for (let i = 0; i < queue.length && prev[last] < 0; i++) {
+        const n = queue[i];
+        for (const k of [n + 1, n - 1, n + WIDTH, n - WIDTH]) {
+            if (grid[k] && prev[k] === -1) { prev[k] = n; queue.push(k); }
+        }
+    }
+    if (prev[last] < 0) return null;
+    const path: Point[] = [];
+    for (let n = last; n !== first; n = prev[n]) path.push(centre({ x: n % WIDTH, y: Math.floor(n / WIDTH) }));
+    return path.reverse();
+}
+export function placementProblem(buildings: Building[], candidate: Building, people: readonly Point[]) {
+    if (!Number.isInteger(candidate.x) || !Number.isInteger(candidate.y)) return 'Choose ground within the clearing.';
+    const grid = occupancy(buildings), { w, h } = size(candidate);
+    const inside = (p: Point) => p.x >= candidate.x && p.x < candidate.x + w && p.y >= candidate.y && p.y < candidate.y + h;
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+        const x = candidate.x + i, y = candidate.y + j;
+        if (!walkable(grid, x, y)) return 'The footprint crosses trees or an existing building.';
+        if (y === EXIT.y) return 'Keep the council road clear.';
+    }
+    if ([...FIXED, ...people].some(inside)) return 'Leave people, sleeping places and workstations clear.';
+    const next = [...buildings, candidate], proposed = occupancy(next);
+    for (const point of [...FIXED, ...next.map(door), ...people]) {
+        if (!route(proposed, EXIT, point)) return 'Leave an open route to every entrance and workstation.';
+    }
+    return '';
+}

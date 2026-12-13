@@ -7,7 +7,7 @@ import type { FactionId } from './SettlementControl.ts';
 import type { StrategicLocation } from './StrategicLocations.ts';
 import { BASE_SUPPLIES_YIELD } from './SuppliesEconomy.ts';
 import { UNIT_ARCHETYPES } from './UnitArchetypes.ts';
-import type { GeneratedWorld } from './WorldGenerator.ts';
+import { WorldGenerator, type GeneratedWorld, type GeographyVersion } from './WorldGenerator.ts';
 
 export const CHARTER_FACTIONS = {
     'vale-compact': {
@@ -131,6 +131,18 @@ export const BROKEN_ROAD_CHARTER = {
         }
     ]
 } as const satisfies CharterChapter;
+
+export function generateCharterWorld(geographyVersion: GeographyVersion) {
+    const { world, scenario, preparationSiteId } = BROKEN_ROAD_CHARTER;
+    const charterSites = [scenario.objectiveId, preparationSiteId].map(id => {
+        const [col, row] = id.split('-').slice(1).map(Number);
+        return { col, row };
+    });
+    return new WorldGenerator(world.seed, {
+        geographyVersion,
+        charterSites: geographyVersion === 2 ? charterSites : undefined
+    }).generate(world.width, world.height);
+}
 
 export function bindCharterChapter(world: GeneratedWorld, chapter: CharterChapter = BROKEN_ROAD_CHARTER) {
     if (world.seed !== chapter.world.seed || world.width !== chapter.world.width ||

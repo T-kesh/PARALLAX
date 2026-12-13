@@ -49,8 +49,7 @@ export class Hud {
         this.mapControls = new MapControls(scene, callbacks);
         this.tooltip = new Tooltip(scene);
         this.notice = new Notice(scene);
-        this.battlePanel = new BattlePanel(scene, callbacks.onBattleStance, callbacks.onRematch,
-            callbacks.onOpenReplay, callbacks.onVerifyReplay, callbacks.onLive);
+        this.battlePanel = new BattlePanel(scene, callbacks.onBattleStance, callbacks.onRematch);
     }
 
     update(state: HudState): void {

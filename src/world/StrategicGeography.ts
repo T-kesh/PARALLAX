@@ -21,7 +21,8 @@ const MIN_PASS_MOVEMENT_SAVING_RATIO = 0.1;
 
 export function assignStrategicGeography(
     tiles: WorldTile[],
-    grid: HexGrid<WorldTile>
+    grid: HexGrid<WorldTile>,
+    openLocalPasses = true
 ): void {
     for (const tile of tiles) {
         tile.mountainRangeId = null;
@@ -60,7 +61,7 @@ export function assignStrategicGeography(
             tile.mountainRangeId = rangeId;
         }
 
-        if (component.length < 6) {
+        if (!openLocalPasses || component.length < 6) {
             continue;
         }
 
@@ -427,7 +428,7 @@ function landMovementCost(tile: WorldTile): number {
         : Number.POSITIVE_INFINITY;
 }
 
-function passMovementCost(tile: WorldTile): number {
+export function passMovementCost(tile: WorldTile): number {
     return 1.25 + tile.elevation * 0.7 + tile.slope * 0.9;
 }
 

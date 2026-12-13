@@ -637,8 +637,8 @@ describe('Multi-seed geography validation', () => {
                 ? [10, 10]
                 : DIMENSIONS[index % DIMENSIONS.length];
             const startedAt = performance.now();
-            const first = new WorldGenerator(seed).generate(width, height);
-            const second = new WorldGenerator(seed).generate(width, height);
+            const first = new WorldGenerator(seed, { geographyVersion: 1 }).generate(width, height);
+            const second = new WorldGenerator(seed, { geographyVersion: 1 }).generate(width, height);
             totalGenerationMs += performance.now() - startedAt;
 
             assert.deepEqual(

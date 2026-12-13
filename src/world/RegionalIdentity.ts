@@ -1,5 +1,8 @@
 import { SeededRandom } from './SeededRandom.ts';
 import type { GeographicRegion } from './GeographicalRegions.ts';
+import type { HexGrid } from './HexGrid.ts';
+import type { FrontierPass } from './FrontierGeography.ts';
+import type { SettlementGeography, StrategicLocation } from './StrategicLocations.ts';
 import type { WorldTile } from './WorldGenerator.ts';
 
 export const REGIONAL_IDENTITY_VERSION = 1 as const;
@@ -60,6 +63,22 @@ export interface RegionalIdentity {
     readonly confidence: number;
     readonly description: string;
     readonly measurements: RegionalMeasurements;
+    readonly geography?: RegionalGeography;
+}
+
+export interface RegionalGeography {
+    readonly traversableShare: number;
+    readonly suitableSettlementTiles: number;
+    readonly settlementCount: number;
+    readonly boundaryEdges: Readonly<{ coast: number; mountain: number; open: number; river: number }>;
+    readonly crossingIds: readonly number[];
+    readonly resources: SettlementGeography['resources'];
+}
+
+interface RegionalContext {
+    grid: HexGrid<WorldTile>;
+    passes: readonly FrontierPass[];
+    locations: readonly StrategicLocation[];
 }
 
 export const REGIONAL_CLASSIFICATION = Object.freeze({
@@ -106,7 +125,8 @@ interface IdentityDraft extends Omit<RegionalIdentity, 'displayName' | 'descript
 export function generateRegionalIdentities(
     seed: string | number,
     regions: readonly GeographicRegion[],
-    tiles: readonly WorldTile[]
+    tiles: readonly WorldTile[],
+    context?: RegionalContext
 ): RegionalIdentity[] {
     const regionsPerLandmass = new Map<number, number>();
 
@@ -152,7 +172,8 @@ export function generateRegionalIdentities(
             secondaryTraits,
             characterScores: scores,
             confidence: clamp01(first.score - second.score),
-            measurements
+            measurements,
+            ...(context && { geography: profileRegion(region.id, members, context) })
         } satisfies IdentityDraft;
     });
 
@@ -189,9 +210,41 @@ export function generateRegionalIdentities(
             characterScores: draft.characterScores,
             confidence: draft.confidence,
             description: describeRegionalIdentity(draft),
-            measurements: draft.measurements
+            measurements: draft.measurements,
+            ...(draft.geography && { geography: draft.geography })
         });
     });
+}
+
+function profileRegion(id: string, members: readonly WorldTile[], { grid, passes, locations }: RegionalContext): RegionalGeography {
+    const boundaryEdges = { coast: 0, mountain: 0, open: 0, river: 0 };
+    let traversable = 0;
+    let suitableSettlementTiles = 0;
+    for (const tile of members) {
+        const neighbors = grid.getNeighbors(tile);
+        traversable += Number(tile.traversable);
+        if (tile.traversable && tile.terrain !== 'Mountain' && tile.slope <= 0.85 &&
+            tile.elevation >= 0.4 && tile.elevation <= 0.9 && neighbors.filter(n => n.traversable).length >= 2) {
+            suitableSettlementTiles++;
+        }
+        for (const neighbor of neighbors) {
+            if (neighbor.geographicRegionId === id) continue;
+            if (neighbor.terrain === 'Water') boundaryEdges.coast++;
+            else if (tile.terrain === 'Mountain' || neighbor.terrain === 'Mountain') boundaryEdges.mountain++;
+            else if (tile.riverTo?.col === neighbor.col && tile.riverTo.row === neighbor.row ||
+                neighbor.riverTo?.col === tile.col && neighbor.riverTo.row === tile.row) boundaryEdges.river++;
+            else boundaryEdges.open++;
+        }
+    }
+    const sites = locations.filter(site => grid.get(site.col, site.row)?.geographicRegionId === id);
+    return {
+        traversableShare: traversable / members.length,
+        suitableSettlementTiles,
+        settlementCount: sites.length,
+        boundaryEdges,
+        crossingIds: passes.filter(pass => pass.regionIds.includes(id)).map(pass => pass.id),
+        resources: [...new Set(sites.flatMap(site => site.geography?.resources ?? []))].sort()
+    };
 }
 
 export function measureRegion(

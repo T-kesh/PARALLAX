@@ -452,6 +452,12 @@ export class Inspector {
 
         y = kit.section(y, 'SITE');
         y = kit.row(y, 'Terrain', tile.terrain);
+        if (context && settlement.geography) {
+            const resources = settlement.geography.resources.filter(resource =>
+                resource === 'freshwater' ? context.riverAccess :
+                    resource === 'fisheries' ? context.coastalAccess : true);
+            y = kit.row(y, 'Local resources', resources.join(', '));
+        }
         y = kit.row(y, 'Movement cost', formatMovement(tile.movementCost));
         y = kit.row(y, 'Defence', formatDefence(tile.defenceModifier));
         y = kit.row(

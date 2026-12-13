@@ -1,6 +1,6 @@
-import * as Phaser from 'phaser';
+﻿import type Phaser from 'phaser';
 import type { TileVisibilityState } from '../../world/Visibility.ts';
-import { COLORS, DEPTH } from '../ui/Theme.ts';
+import { DEPTH } from '../ui/Theme.ts';
 
 export interface FogTile {
     readonly col: number;
@@ -9,106 +9,70 @@ export interface FogTile {
     readonly y: number;
 }
 
-/**
- * One retained graphics layer redrawn only when observation changes. It sits
- * above every map-information layer and below the separate UI camera.
- */
+const FOG_TEXTURE = 'parallax-fog-mask';
+
+/** Rasterize observation changes once, then render a single transparent quad. */
 export class FogOfWarRenderer {
-    private readonly graphics: Phaser.GameObjects.Graphics;
-    private readonly hexSize: number;
+    private readonly texture: Phaser.Textures.CanvasTexture;
+    private readonly image: Phaser.GameObjects.Image;
+    private readonly footprints: Path2D[];
+    private readonly outlines: Path2D[];
+    private visibilityKey = '';
 
-    constructor(scene: Phaser.Scene, hexSize: number) {
-        this.hexSize = hexSize;
-        this.graphics = scene.add.graphics().setDepth(DEPTH.fog);
+    constructor(scene: Phaser.Scene, tiles: readonly FogTile[], radius: number, width: number, height: number) {
+        const texture = scene.textures.createCanvas(FOG_TEXTURE, width, height);
+        if (!texture) throw Error('Could not allocate the campaign fog texture.');
+        this.texture = texture;
+        this.image = scene.add.image(0, 0, FOG_TEXTURE).setOrigin(0).setDepth(DEPTH.fog);
+        // The opaque footprint extends past the antialiased edge of each hidden tile.
+        this.footprints = tiles.map(tile => hexPath(tile, radius + 1.2));
+        this.outlines = tiles.map(tile => hexPath(tile, radius));
     }
 
-    render(
-        tiles: readonly FogTile[],
-        getState: (tile: FogTile) => TileVisibilityState
-    ): void {
-        this.graphics.clear();
+    render(tiles: readonly FogTile[], getState: (tile: FogTile) => TileVisibilityState): void {
+        const states = tiles.map(getState);
+        const key = states.map(state => state[0]).join('');
+        if (key === this.visibilityKey) return;
+        this.visibilityKey = key;
+        this.image.setVisible(states.some(state => state !== 'visible'));
+        if (!this.image.visible) return;
+        const ctx = this.texture.getContext();
+        ctx.clearRect(0, 0, this.texture.width, this.texture.height);
+        const unknown = new Path2D();
+        const discovered = new Path2D();
+        const grid = new Path2D();
 
-        for (const tile of tiles) {
-            const state = getState(tile);
-
-            if (state === 'visible') {
-                continue;
-            }
-
-            this.drawHex(tile, state);
+        for (const [index, state] of states.entries()) {
+            if (state === 'visible') continue;
+            (state === 'unknown' ? unknown : discovered).addPath(this.footprints[index]);
+            grid.addPath(this.outlines[index]);
         }
+
+        ctx.fillStyle = 'rgba(13, 27, 30, 0.68)';
+        ctx.fill(discovered);
+        ctx.fillStyle = '#0b1719';
+        ctx.fill(unknown);
+        ctx.lineWidth = 0.9;
+        ctx.strokeStyle = 'rgba(32, 56, 54, 0.22)';
+        ctx.stroke(grid);
+        this.texture.refresh();
     }
 
-    getRenderables(): Phaser.GameObjects.GameObject[] {
-        return [this.graphics];
-    }
+    getRenderables(): Phaser.GameObjects.GameObject[] { return [this.image]; }
 
     destroy(): void {
-        this.graphics.destroy();
+        this.image.destroy();
+        this.texture.manager.remove(this.texture);
     }
+}
 
-    private drawHex(tile: FogTile, state: 'unknown' | 'discovered'): void {
-        const points = this.hexPoints(tile.x, tile.y, this.hexSize + 1.2);
-
-        if (state === 'unknown') {
-            this.graphics.fillStyle(COLORS.ink, 0.985);
-            this.fillPolygon(points);
-            this.graphics.lineStyle(1, COLORS.lineSoft, 0.22);
-            this.strokePolygon(points);
-
-            // Deterministic cartographic grain keeps unexplored space from
-            // reading as a flat browser-black mask.
-            const grain = (tile.col * 37 + tile.row * 53) % 7;
-            if (grain < 3) {
-                const offsetX = (grain - 1) * 5;
-                const offsetY = ((tile.col + tile.row) % 3 - 1) * 4;
-                this.graphics.fillStyle(COLORS.line, 0.16);
-                this.graphics.fillCircle(
-                    tile.x + offsetX,
-                    tile.y + offsetY,
-                    1.1
-                );
-            }
-            return;
-        }
-
-        this.graphics.fillStyle(COLORS.panelDeep, 0.68);
-        this.fillPolygon(points);
-        this.graphics.lineStyle(0.8, COLORS.lineSoft, 0.16);
-        this.strokePolygon(points);
+function hexPath(tile: FogTile, radius: number) {
+    const path = new Path2D();
+    path.moveTo(tile.x + radius, tile.y);
+    for (let index = 1; index < 6; index++) {
+        const angle = index * Math.PI / 3;
+        path.lineTo(tile.x + Math.cos(angle) * radius, tile.y + Math.sin(angle) * radius);
     }
-
-    private hexPoints(x: number, y: number, radius: number): number[] {
-        const points: number[] = [];
-
-        for (let index = 0; index < 6; index++) {
-            const angle = index * Math.PI / 3;
-            points.push(
-                x + Math.cos(angle) * radius,
-                y + Math.sin(angle) * radius
-            );
-        }
-
-        return points;
-    }
-
-    private fillPolygon(points: number[]): void {
-        this.graphics.beginPath();
-        this.graphics.moveTo(points[0], points[1]);
-        for (let index = 2; index < points.length; index += 2) {
-            this.graphics.lineTo(points[index], points[index + 1]);
-        }
-        this.graphics.closePath();
-        this.graphics.fillPath();
-    }
-
-    private strokePolygon(points: number[]): void {
-        this.graphics.beginPath();
-        this.graphics.moveTo(points[0], points[1]);
-        for (let index = 2; index < points.length; index += 2) {
-            this.graphics.lineTo(points[index], points[index + 1]);
-        }
-        this.graphics.closePath();
-        this.graphics.strokePath();
-    }
+    path.closePath();
+    return path;
 }

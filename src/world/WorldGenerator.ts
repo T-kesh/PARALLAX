@@ -1,6 +1,7 @@
 import { Noise } from './Noise.ts';
 import { HexGrid } from './HexGrid.ts';
 import { assignStrategicGeography } from './StrategicGeography.ts';
+import { consolidateHighPockets, findLowlandBasins, openFrontierPasses, type FrontierPass } from './FrontierGeography.ts';
 import {
     generateStrategicLocations,
     type StrategicLocation
@@ -15,6 +16,12 @@ import {
 } from './RegionalIdentity.ts';
 
 export type Terrain = 'Grassland' | 'Forest' | 'Mountain' | 'Water';
+export type GeographyVersion = 1 | 2;
+
+export interface WorldGenerationOptions {
+    readonly geographyVersion?: GeographyVersion;
+    readonly charterSites?: readonly { col: number; row: number }[];
+}
 
 export type CampaignZone =
     | 'Western homeland'
@@ -48,6 +55,7 @@ export interface WorldTile {
     slope: number;
     riverFlow: number;
     riverTo: { col: number; row: number } | null;
+    woodland?: 'broadleaf' | 'mixed' | 'conifer';
 }
 
 export interface GeneratedWorld {
@@ -58,6 +66,8 @@ export interface GeneratedWorld {
     geographicRegions: GeographicRegion[];
     regionalIdentities: RegionalIdentity[];
     locations: StrategicLocation[];
+    geographyVersion: GeographyVersion;
+    passes: FrontierPass[];
 }
 
 interface FlowNode {
@@ -72,9 +82,11 @@ export class WorldGenerator {
     private readonly ridgeNoise: Noise;
     private readonly warpNoise: Noise;
     private readonly temperatureNoise: Noise;
+    private readonly options: WorldGenerationOptions;
 
-    constructor(seed: string | number) {
+    constructor(seed: string | number, options: WorldGenerationOptions = {}) {
         this.seed = seed;
+        this.options = options;
         this.elevationNoise = new Noise(`${seed}-elevation`);
         this.moistureNoise = new Noise(`${seed}-moisture`);
         this.ridgeNoise = new Noise(`${seed}-ridges`);
@@ -93,6 +105,8 @@ export class WorldGenerator {
         }
 
         const tiles: WorldTile[] = [];
+        const geographyVersion = this.options.geographyVersion ?? (this.seed === 'parallax-alpha-002' ? 1 : 2);
+        const ridgePhase = this.ridgeNoise.sample(23, 5) * 6;
 
         for (let col = 0; col < width; col++) {
             for (let row = 0; row < height; row++) {
@@ -109,8 +123,18 @@ export class WorldGenerator {
                     warpedX,
                     warpedY
                 );
-                const elevation = surface.elevation;
-                const moisture = this.generateMoisture(warpedX, warpedY, y);
+                const ridgeCenter = (this.options.charterSites ? 0.69 : 0.5) * (width - 1) +
+                    Math.sin(y * 2.4 + ridgePhase) * Math.min(2.6, width * 0.08);
+                const distanceToRidge = Math.abs(col - ridgeCenter);
+                const hasRidge = geographyVersion === 2 && surface.elevation >= 0.39;
+                const ridge = hasRidge && distanceToRidge < 1.28;
+                const elevation = hasRidge
+                    ? this.clamp(surface.elevation + Math.max(0, 1 - distanceToRidge / 3.8) * 0.17, 0, 1)
+                    : surface.elevation;
+                const baseMoisture = this.generateMoisture(warpedX, warpedY, y);
+                const moisture = hasRidge
+                    ? this.clamp(baseMoisture + (col < ridgeCenter ? 0.05 : -0.07) * Math.min(1, distanceToRidge / 4), 0, 1)
+                    : baseMoisture;
                 const temperature = this.generateTemperature(
                     warpedY,
                     elevation
@@ -119,7 +143,7 @@ export class WorldGenerator {
                     warpedX,
                     warpedY
                 );
-                const terrain = this.determineTerrain(
+                const terrain = ridge ? 'Mountain' : this.determineTerrain(
                     elevation,
                     moisture,
                     temperature,
@@ -163,18 +187,39 @@ export class WorldGenerator {
         const grid = new HexGrid(width, height, tiles);
 
         this.calculateSlopes(tiles, grid);
-        assignStrategicGeography(tiles, grid);
+        assignStrategicGeography(tiles, grid, geographyVersion === 1);
+        let lowlands = geographyVersion === 2 ? findLowlandBasins(tiles, grid) : undefined;
+        if (lowlands) {
+            if (consolidateHighPockets(lowlands.basins, grid)) {
+                assignStrategicGeography(tiles, grid, false);
+                lowlands = findLowlandBasins(tiles, grid);
+            }
+            for (const tile of tiles) {
+                if (tile.terrain === 'Forest') {
+                    tile.woodland = tile.temperature < 0.62 || tile.elevation > 0.69 ? 'conifer' :
+                        tile.temperature > 0.73 && tile.elevation < 0.58 ? 'broadleaf' : 'mixed';
+                }
+            }
+        }
+        const crossings = lowlands ? openFrontierPasses(tiles, grid, lowlands, () => this.calculateSlopes(tiles, grid)) : [];
         this.traceWatersheds(tiles, grid, height);
         const geographicRegions = generateGeographicRegions(
             this.seed,
             tiles,
-            grid
+            grid,
+            lowlands?.basins
         );
-        const locations = generateStrategicLocations(this.seed, tiles, grid);
+        const passes = crossings.map((crossing): FrontierPass => ({
+            ...crossing,
+            regionIds: crossing.approaches.map(({ col, row }) => grid.get(col, row)!.geographicRegionId!) as [string, string]
+        }));
+        const locations = generateStrategicLocations(this.seed, tiles, grid, geographyVersion === 2
+            ? { basinMembership: lowlands!.membership, passes, reserved: this.options.charterSites ?? [] } : undefined);
         const regionalIdentities = generateRegionalIdentities(
             this.seed,
             geographicRegions,
-            tiles
+            tiles,
+            geographyVersion === 2 ? { grid, passes, locations } : undefined
         );
 
         return {
@@ -184,7 +229,9 @@ export class WorldGenerator {
             tiles,
             geographicRegions,
             regionalIdentities,
-            locations
+            locations,
+            geographyVersion,
+            passes
         };
     }
 

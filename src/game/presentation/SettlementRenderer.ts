@@ -29,12 +29,12 @@ interface SettlementPalette {
 }
 
 const PALETTE: SettlementPalette = {
-    wallLight: 0xcdb58c,
-    wallMid: 0xb89d73,
-    wallDark: 0x9f845f,
-    roofA: 0x6e4a3d,
-    roofB: 0x7d5745,
-    roofC: 0x5b4037,
+    wallLight: 0xe0c49b,
+    wallMid: 0xc3a678,
+    wallDark: 0x96805c,
+    roofA: 0x945b46,
+    roofB: 0xa27350,
+    roofC: 0x765044,
     timber: 0x3a2f28,
     stone: 0x8a877a,
     window: 0xe6c77a
@@ -44,6 +44,7 @@ export class SettlementRenderer {
     private readonly base: Phaser.GameObjects.Graphics;
     private readonly state: Phaser.GameObjects.Graphics;
     private readonly control: Phaser.GameObjects.Graphics;
+    private readonly development: Phaser.GameObjects.Graphics;
     private readonly hexSize: number;
     private readonly getTile: (col: number, row: number) => SettlementTile | undefined;
     private locations: readonly StrategicLocation[] = [];
@@ -51,25 +52,31 @@ export class SettlementRenderer {
     private selected: StrategicLocation | null = null;
     private hovered: StrategicLocation | null = null;
     private getVisibility: (col: number, row: number) => TileVisibilityState =
-        () => 'visible';
+        () => 'unknown';
+    private visibilityKey = '';
+    private developmentKey = '';
 
     constructor(
         scene: Phaser.Scene,
         hexSize: number,
-        getTile: (col: number, row: number) => SettlementTile | undefined
+        getTile: (col: number, row: number) => SettlementTile | undefined,
+        private readonly getDevelopment: (id: string) => number,
+        private readonly objectiveId: string
     ) {
         this.hexSize = hexSize;
         this.getTile = getTile;
         this.base = scene.add.graphics().setDepth(DEPTH.settlements);
         this.state = scene.add.graphics().setDepth(DEPTH.settlementState);
         this.control = scene.add.graphics().setDepth(DEPTH.settlementControl);
+        this.development = scene.add.graphics().setDepth(DEPTH.settlements + 0.2);
     }
 
     render(locations: readonly StrategicLocation[]): void {
-        this.locations = locations;
+        this.locations = [...locations].sort((a, b) =>
+            (this.getTile(a.col, a.row)?.y ?? 0) - (this.getTile(b.col, b.row)?.y ?? 0));
         this.base.clear();
 
-        for (const location of locations) {
+        for (const location of this.locations) {
             const tile = this.getTile(location.col, location.row);
 
             if (tile && this.getVisibility(location.col, location.row) !== 'unknown') {
@@ -79,6 +86,7 @@ export class SettlementRenderer {
 
         this.drawState();
         this.drawControl();
+        this.refreshDevelopment();
     }
 
     /**
@@ -99,6 +107,12 @@ export class SettlementRenderer {
         getVisibility: (col: number, row: number) => TileVisibilityState
     ): void {
         this.getVisibility = getVisibility;
+        const key = this.locations.map(site => getVisibility(site.col, site.row)[0]).join('');
+        if (key === this.visibilityKey) {
+            this.refreshDevelopment();
+            return;
+        }
+        this.visibilityKey = key;
         this.render(this.locations);
     }
 
@@ -124,10 +138,37 @@ export class SettlementRenderer {
         this.base.destroy();
         this.state.destroy();
         this.control.destroy();
+        this.development.destroy();
     }
 
     getRenderables(): Phaser.GameObjects.GameObject[] {
-        return [this.base, this.state, this.control];
+        return [this.base, this.development, this.state, this.control];
+    }
+
+    refreshDevelopment(): void {
+        const projects = this.locations.filter(site => this.isVisible(site))
+            .map(site => ({ site, level: this.getDevelopment(site.id) })).filter(project => project.level > 0);
+        const key = projects.map(({ site, level }) => `${site.id}:${level}`).join('|');
+        if (key === this.developmentKey) return;
+        this.developmentKey = key;
+        const graphics = this.development;
+        graphics.clear();
+        for (const { site, level } of projects) {
+            const tile = this.getTile(site.col, site.row);
+            if (!tile) continue;
+            for (let plot = 0; plot < Math.min(level, 3); plot++) {
+                const x = tile.x - 14 + plot * 9;
+                const y = tile.y + 17 - plot * 1.5;
+                graphics.fillStyle(0x352b21, 0.82);
+                graphics.fillEllipse(x + 2, y + 2, 10, 6);
+                graphics.fillStyle(plot === 2 ? 0xcdb67d : 0x9c8553);
+                graphics.fillRect(x - 3, y - 3, 7, 5);
+                graphics.lineStyle(0.9, 0xf2d496, 0.86);
+                for (let furrow = 0; furrow < 3; furrow++) {
+                    graphics.lineBetween(x - 2 + furrow * 2, y - 3, x - 3 + furrow * 2, y + 1);
+                }
+            }
+        }
     }
 
     private drawControl(): void {
@@ -209,6 +250,12 @@ export class SettlementRenderer {
             : location.settlementType === 'Village' ? 1.9 : 1.55;
 
         this.drawGround(tile.x, tile.y, scale, random);
+        if (location.id === this.objectiveId) {
+            this.base.lineStyle(3, PALETTE.wallDark, 0.94);
+            this.base.lineBetween(tile.x - 12, tile.y - 6, tile.x + 13, tile.y - 2);
+            this.drawTower(tile.x + 13, tile.y - 4, 1.3);
+            this.drawTower(tile.x - 11, tile.y - 8, 1.1);
+        }
 
         switch (location.settlementType) {
             case 'Hamlet':
