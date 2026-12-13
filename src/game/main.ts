@@ -1,30 +1,40 @@
 import * as Phaser from 'phaser';
-import { AUTO, Game } from 'phaser';
+import { AUTO, Game as PhaserGame } from 'phaser';
+import { CampaignRuntime } from '../campaign/CampaignRuntime.ts';
+import type { Perspective } from '../campaign/WorldState.ts';
+import { SettlementScene } from './scenes/SettlementScene.ts';
+import { RegionScene } from './scenes/RegionScene.ts';
+import { Game as WarfareScene } from './scenes/Game.ts';
 
-const config: Phaser.Types.Core.GameConfig = {
-    type: AUTO,
-    width: 1024,
-    height: 768,
-    parent: 'game-container',
-    backgroundColor: '#0b1719',
-    scale: {
-        mode: Phaser.Scale.FIT,
-        autoCenter: Phaser.Scale.CENTER_BOTH
-    },
-};
-
-export async function startGame(parent: string, mode: 'charter'|'founding' = 'charter'): Promise<Phaser.Game> {
-    if (mode === 'charter') {
-        const { Game: Charter } = await import('./scenes/Game');
-        return new Game({ ...config, parent, scene: [Charter] });
-    }
-    const [{ SettlementScene }, { SettlementSession }] = await Promise.all([
-        import('./scenes/SettlementScene'), import('../founding/SettlementSession')
-    ]);
-    const session = new SettlementSession(window.localStorage);
+export async function startGame(
+    parent: string,
+    runtime: CampaignRuntime,
+    initialPerspective: Perspective = runtime.state.campaign.activePerspective
+): Promise<Phaser.Game> {
     document.getElementById(parent)?.classList.add('founding-world');
-    return new Game({ ...config, parent, scale: { mode: Phaser.Scale.RESIZE, width: '100%', height: '100%' },
-        scene: [new SettlementScene(session)] });
+
+    const settlement = new SettlementScene(runtime);
+    const region = new RegionScene(runtime);
+    const warfare = new WarfareScene(runtime);
+
+    // Phaser automatically starts only the first scene in the array.
+    const scenes = initialPerspective === 'region'
+        ? [region, settlement, warfare]
+        : initialPerspective === 'warfare'
+            ? [warfare, region, settlement]
+            : [settlement, region, warfare];
+
+    return new PhaserGame({
+        type: AUTO,
+        parent,
+        backgroundColor: '#0b1719',
+        scale: {
+            mode: Phaser.Scale.RESIZE,
+            width: '100%',
+            height: '100%'
+        },
+        scene: scenes
+    });
 }
 
 export default startGame;

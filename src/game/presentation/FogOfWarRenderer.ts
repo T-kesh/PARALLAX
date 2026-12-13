@@ -1,4 +1,4 @@
-﻿import type Phaser from 'phaser';
+import type Phaser from 'phaser';
 import type { TileVisibilityState } from '../../world/Visibility.ts';
 import { DEPTH } from '../ui/Theme.ts';
 
@@ -19,11 +19,21 @@ export class FogOfWarRenderer {
     private readonly outlines: Path2D[];
     private visibilityKey = '';
 
-    constructor(scene: Phaser.Scene, tiles: readonly FogTile[], radius: number, width: number, height: number) {
-        const texture = scene.textures.createCanvas(FOG_TEXTURE, width, height);
+    constructor(
+        scene: Phaser.Scene,
+        tiles: readonly FogTile[],
+        radius: number,
+        width: number,
+        height: number,
+        textureKey = FOG_TEXTURE
+    ) {
+        if (scene.textures.exists(textureKey)) {
+            scene.textures.remove(textureKey);
+        }
+        const texture = scene.textures.createCanvas(textureKey, width, height);
         if (!texture) throw Error('Could not allocate the campaign fog texture.');
         this.texture = texture;
-        this.image = scene.add.image(0, 0, FOG_TEXTURE).setOrigin(0).setDepth(DEPTH.fog);
+        this.image = scene.add.image(0, 0, textureKey).setOrigin(0).setDepth(DEPTH.fog);
         // The opaque footprint extends past the antialiased edge of each hidden tile.
         this.footprints = tiles.map(tile => hexPath(tile, radius + 1.2));
         this.outlines = tiles.map(tile => hexPath(tile, radius));

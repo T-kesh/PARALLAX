@@ -1,6 +1,6 @@
 import * as Phaser from 'phaser';
 import { BEDS, centre, door, FIXED, occupancy, project, route, size, TREES, walkable, type Building, type Point } from '../../founding/Clearing.ts';
-import { busy, PEOPLE, routine, type FoundingState } from '../../founding/SettlementSession.ts';
+import { busy, effort, PEOPLE, routine, type FoundingState } from '../../founding/SettlementSession.ts';
 
 const base = import.meta.env.BASE_URL + 'founding/';
 const texture = (id:string) => 'founding-' + id;
@@ -61,7 +61,7 @@ export class ClearingView {
         return {id,foot:{...foot},sprite,shade,sheet,column,route:[],index:0,stage:1,job:'',goal:'',elapsed:phase,back:false,left:false,frame:column};
     }
     sync(s:FoundingState) {
-        const key=s.buildings.map(b=>[b.id,b.work,b.level,b.reserved,b.turned].join(':')).join(',');
+        const key=s.buildings.map(b=>[b.id,b.work,b.level,b.reserved,b.turned,Number(b.helped)].join(':')).join(',');
         const changed=key!==this.layout;
         if(changed){
             this.layout=key;this.structures.forEach(o=>o.destroy());this.structures=[];this.props=[];
@@ -96,6 +96,22 @@ export class ClearingView {
             image.setCrop(0,125,256,131);
             prop.top=this.scene.add.image(foot.x,foot.y,texture(key),frame).setOrigin(.5,.985).setDisplaySize(w,h).setFlipX(b.turned).setDepth(foot.y+.1).setCrop(0,0,256,125);
             this.structures.push(prop.top);
+        }
+        if(scaffold){
+            const total=effort(b);
+            const barW=48, barH=6, bx=foot.x-barW/2, by=foot.y-h*0.86;
+            const g=this.scene.add.graphics().setDepth(foot.y+2);
+            g.fillStyle(0x142923,0.92).fillRoundedRect(bx-3,by-3,barW+6,barH+6,3);
+            g.lineStyle(1,0x978253,0.9).strokeRoundedRect(bx-3,by-3,barW+6,barH+6,3);
+            const gap=2, segW=(barW-gap*(total-1))/total;
+            for(let i=0;i<total;i++){
+                const sx=bx+i*(segW+gap);
+                const filled=i<b.work;
+                const helpedPip=!filled && b.helped && i===b.work;
+                g.fillStyle(filled?0xd0b479:helpedPip?0x78b7a4:0x2a4442,filled||helpedPip?0.95:0.75);
+                g.fillRect(sx,by,segW,barH);
+            }
+            this.structures.push(g);
         }
         this.props.push(prop);this.structures.push(image,shadow);
     }

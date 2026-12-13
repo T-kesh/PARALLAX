@@ -23,9 +23,19 @@ export class WorldRoutes {
     private readonly water: SceneryTile[] = [];
     private visibilityKey = '';
 
-    constructor(scene: Phaser.Scene, tiles: readonly SceneryTile[], grid: HexGrid<SceneryTile>,
-        sites: readonly StrategicLocation[], width: number, height: number) {
-        const texture = scene.textures.createCanvas('parallax-surveyed-routes', width, height);
+    constructor(
+        scene: Phaser.Scene,
+        tiles: readonly SceneryTile[],
+        grid: HexGrid<SceneryTile>,
+        sites: readonly StrategicLocation[],
+        width: number,
+        height: number,
+        textureKey = 'parallax-surveyed-routes'
+    ) {
+        if (scene.textures.exists(textureKey)) {
+            scene.textures.remove(textureKey);
+        }
+        const texture = scene.textures.createCanvas(textureKey, width, height);
         if (!texture) throw Error('Could not allocate the surveyed routes texture.');
         this.texture = texture;
         this.image = scene.add.image(0, 0, texture.key).setOrigin(0).setDepth(1);

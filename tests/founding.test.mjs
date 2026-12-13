@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { beds, complete, deliveryProblem, forecast, PEOPLE, PROFILE, SettlementSession } from '../src/founding/SettlementSession.ts';
 import { centre, door, EXIT, occupancy, project, route, unproject } from '../src/founding/Clearing.ts';
-import { RegionalSurvey } from '../src/founding/RegionalSurvey.ts';
 function fixture() {
     const data = new Map();
     const storage = { getItem: key => data.get(key) ?? null, setItem: (k,v) => data.set(k,v) };
@@ -51,12 +50,12 @@ for (const first of ['dwelling','garden']) test(first+' first supports a complet
     assert.equal(data.get('parallax.charter.campaign.v1'),'untouched');
 });
 test('regional projection exposes only founder observations and the council hamlet after surveying',()=>{
-    const {s}=fixture(), atlas=new RegionalSurvey();
-    const opening=atlas.read(s.state);
+    const {s}=fixture();
+    const opening=s.runtime.getHomeRegionalSummary();
     assert.equal(opening.neighbour,null); assert.equal(opening.knowledge.observedTileCount,1);
-    assert.deepEqual(opening.tiles,[{col:13,row:14,terrain:'Grassland'}]);
-    s.survey(); const surveyed=atlas.read(s.state);
-    assert.equal(surveyed.neighbour.name,'Tallywood'); assert.equal(surveyed.tiles.length,s.state.known.length);
+    assert.deepEqual(s.state.known,['13,14']);
+    s.survey(); const surveyed=s.runtime.getHomeRegionalSummary();
+    assert.equal(surveyed.neighbour.name,'Tallywood'); assert.equal(surveyed.knowledge.observedTileCount,s.state.known.length);
     assert.equal(s.state.shift,1); assert.equal(s.state.meals,15);
 });
 test('yard, loft, capacity, shortfall recovery and persistence failures',()=>{

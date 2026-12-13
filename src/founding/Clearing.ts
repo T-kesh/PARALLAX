@@ -12,6 +12,7 @@ export const DEFINITIONS = {
     yard: { name: 'Timber yard', cost: 3, width: 2, height: 2, effort: 2, capacity: 2, purpose: 'Each woodworker cuts 3 timber per shift.' }
 } as const;
 export const WIDTH = 26, HEIGHT = 21;
+export const PLAYER_RADIUS = 0.13;
 export const EXIT = { x: 2, y: 11 }, GATHER = { x: 14, y: 12 }, WOOD = { x: 5, y: 7 };
 export const BERRIES = { x: 19, y: 9 }, BEDS = { x: 8, y: 14 };
 export const START = { x: 11.5, y: 11.5 };
@@ -51,6 +52,62 @@ export function occupancy(buildings: readonly Building[]) {
 export function walkable(grid: Uint8Array, x: number, y: number) {
     return x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT && grid[cellId(x, y)] === 1;
 }
+
+/** Checks whether a character's collision box is completely on walkable ground. */
+export function canStand(grid: Uint8Array, x: number, y: number, radius = PLAYER_RADIUS): boolean {
+    return walkable(grid, x - radius, y - radius) &&
+        walkable(grid, x + radius, y - radius) &&
+        walkable(grid, x - radius, y + radius) &&
+        walkable(grid, x + radius, y + radius);
+}
+
+/**
+ * Ensures a character foot position has full collision clearance from blocked
+ * tiles (e.g. after a building is placed nearby or when loading an older save).
+ * Returns the original point unchanged if already clear.
+ */
+export function ensureClearPosition(grid: Uint8Array, foot: Point, radius = PLAYER_RADIUS): Point {
+    if (canStand(grid, foot.x, foot.y, radius)) {
+        return { x: foot.x, y: foot.y };
+    }
+
+    // First, try nudging inside the current tile away from blocked neighbour edges.
+    const cx = Math.floor(foot.x);
+    const cy = Math.floor(foot.y);
+    if (walkable(grid, cx, cy)) {
+        const margin = radius + 0.02;
+        let nx = foot.x;
+        let ny = foot.y;
+        if (!walkable(grid, cx - 1, cy)) nx = Math.max(nx, cx + margin);
+        if (!walkable(grid, cx + 1, cy)) nx = Math.min(nx, cx + 1 - margin);
+        if (!walkable(grid, cx, cy - 1)) ny = Math.max(ny, cy + margin);
+        if (!walkable(grid, cx, cy + 1)) ny = Math.min(ny, cy + 1 - margin);
+        if (canStand(grid, nx, ny, radius)) {
+            return { x: nx, y: ny };
+        }
+        const mid = centre({ x: cx, y: cy });
+        if (canStand(grid, mid.x, mid.y, radius)) {
+            return mid;
+        }
+    }
+
+    // Fallback: nearest walkable tile centre (BFS ring search).
+    let best: Point | null = null;
+    let bestDist = Infinity;
+    for (let y = 0; y < HEIGHT; y++) {
+        for (let x = 0; x < WIDTH; x++) {
+            if (!walkable(grid, x, y)) continue;
+            const c = centre({ x, y });
+            if (!canStand(grid, c.x, c.y, radius)) continue;
+            const d = Math.hypot(c.x - foot.x, c.y - foot.y);
+            if (d < bestDist) {
+                bestDist = d;
+                best = c;
+            }
+        }
+    }
+    return best ?? { ...START };
+}
 export function route(grid: Uint8Array, from: Point, to: Point): Point[] | null {
     if (!walkable(grid, from.x, from.y) || !walkable(grid, to.x, to.y)) return null;
     const first = cellId(from.x, from.y), last = cellId(to.x, to.y);
@@ -70,13 +127,20 @@ export function route(grid: Uint8Array, from: Point, to: Point): Point[] | null 
 export function placementProblem(buildings: Building[], candidate: Building, people: readonly Point[]) {
     if (!Number.isInteger(candidate.x) || !Number.isInteger(candidate.y)) return 'Choose ground within the clearing.';
     const grid = occupancy(buildings), { w, h } = size(candidate);
-    const inside = (p: Point) => p.x >= candidate.x && p.x < candidate.x + w && p.y >= candidate.y && p.y < candidate.y + h;
+    const pad = PLAYER_RADIUS + 0.02;
+    const overlapsFixed = (p: Point) =>
+        p.x >= candidate.x && p.x < candidate.x + w && p.y >= candidate.y && p.y < candidate.y + h;
+    const overlapsPerson = (p: Point) =>
+        p.x + pad > candidate.x && p.x - pad < candidate.x + w &&
+        p.y + pad > candidate.y && p.y - pad < candidate.y + h;
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
         const x = candidate.x + i, y = candidate.y + j;
         if (!walkable(grid, x, y)) return 'The footprint crosses trees or an existing building.';
         if (y === EXIT.y) return 'Keep the council road clear.';
     }
-    if ([...FIXED, ...people].some(inside)) return 'Leave people, sleeping places and workstations clear.';
+    if (FIXED.some(overlapsFixed) || people.some(overlapsPerson)) {
+        return 'Leave people, sleeping places and workstations clear.';
+    }
     const next = [...buildings, candidate], proposed = occupancy(next);
     for (const point of [...FIXED, ...next.map(door), ...people]) {
         if (!route(proposed, EXIT, point)) return 'Leave an open route to every entrance and workstation.';
