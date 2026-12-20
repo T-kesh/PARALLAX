@@ -1,4 +1,5 @@
 import { Scene, type GameObjects, type Input } from 'phaser';
+import { AtmosphereController } from '../../atmosphere/AtmosphereController.ts';
 import type { CampaignRuntime } from '../../campaign/CampaignRuntime.ts';
 import {
     canStand,
@@ -28,6 +29,7 @@ export class SettlementScene extends Scene {
     private readonly session: SettlementSession;
     private art!: ClearingView;
     private hud!: SettlementHud;
+    private atmosphere?: AtmosphereController;
     private unsubscribeSimulation?: () => void;
     private grid!: Uint8Array;
     private keys!: Record<string, Input.Keyboard.Key>;
@@ -71,6 +73,8 @@ export class SettlementScene extends Scene {
         });
         const camera = this.cameras.main;
         camera.setBackgroundColor('#304839').setBounds(0, 0, 1536, 1024);
+        this.atmosphere = new AtmosphereController();
+        this.applyAtmosphere();
         this.resize();
         camera.startFollow(this.art.player.sprite, false, 0.14, 0.14);
         camera.centerOn(this.art.player.sprite.x, this.art.player.sprite.y);
@@ -81,6 +85,8 @@ export class SettlementScene extends Scene {
         this.input.on('pointermove', this.pointerMove, this);
         window.addEventListener('pagehide', this.pagehide);
         window.addEventListener('blur', this.pagehide);
+        window.addEventListener('focus', this.handleAtmosphereResume);
+        document.addEventListener('visibilitychange', this.handleAtmosphereResume);
         this.events.on('sleep', this.handleSleep, this);
         this.events.on('wake', this.handleWake, this);
         this.events.once('shutdown', this.shutdown, this);
@@ -128,11 +134,27 @@ export class SettlementScene extends Scene {
         this.input.keyboard?.resetKeys();
         this.resize();
         this.sync();
+        this.atmosphere?.refreshNow(true);
+        this.applyAtmosphere();
         const sim = this.runtime.simulation;
         this.art.reconcileSchedule(this.session.state, this.grid, sim.clock.progress);
         this.hud?.show();
         this.hud?.setTimeOfDay(sim.clock.phase, sim.clock.progress);
     }
+
+    private applyAtmosphere() {
+        if (!this.atmosphere || !this.art) return;
+        const state = this.atmosphere.state;
+        this.cameras?.main?.setBackgroundColor(state.backgroundColor);
+        this.art.applyAtmosphere(state);
+    }
+
+    private handleAtmosphereResume = () => {
+        if (!this.sys?.isActive() || document.visibilityState === 'hidden') return;
+        if (this.atmosphere?.refreshNow(false)) {
+            this.applyAtmosphere();
+        }
+    };
 
     private openRegion() {
         try {
@@ -421,6 +443,9 @@ export class SettlementScene extends Scene {
         }
         if (!moving && this.moving) this.pagehide();
         this.moving = moving;
+        if (this.atmosphere?.tick(delta)) {
+            this.applyAtmosphere();
+        }
         this.art.pose(a, moving, false, time);
         this.runtime.simulation.setEngagedNpc(this.hud.conversingNpcId);
         this.art.tick(
@@ -452,6 +477,9 @@ export class SettlementScene extends Scene {
         this.events.off('destroy', this.shutdown, this);
         window.removeEventListener('pagehide', this.pagehide);
         window.removeEventListener('blur', this.pagehide);
+        window.removeEventListener('focus', this.handleAtmosphereResume);
+        document.removeEventListener('visibilitychange', this.handleAtmosphereResume);
+        this.atmosphere = undefined;
         this.scale.off('resize', this.resize, this);
         this.input.keyboard?.off('keydown', this.key, this);
         this.input.off('pointerdown', this.pointerDown, this);
