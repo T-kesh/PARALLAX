@@ -19,6 +19,13 @@ import {
     type Point
 } from '../../founding/Clearing.ts';
 import { busy, creating, PEOPLE, SettlementSession } from '../../founding/SettlementSession.ts';
+import {
+    facingBetweenPoints,
+    facingFromWorldDelta,
+    PROTAGONIST_SPEC,
+    type FacingDirection,
+    type ProtagonistAction
+} from '../../founding/Protagonist.ts';
 import { ClearingView, loadClearing, unloadClearing } from '../founding/ClearingView.ts';
 import { SettlementHud } from '../founding/SettlementHud.ts';
 
@@ -34,6 +41,9 @@ export class SettlementScene extends Scene {
     private grid!: Uint8Array;
     private keys!: Record<string, Input.Keyboard.Key>;
     private facing = { x: -0.65, y: -0.76 };
+    private playerFacing: FacingDirection = 'S';
+    private workPoseRemainingMs = 0;
+    private interactPoseRemainingMs = 0;
     private plan?: Building;
     private target?: Target;
     private nearby: Target[] = [];
@@ -69,7 +79,10 @@ export class SettlementScene extends Scene {
             interact: () => this.interact(),
             checkpoint: () => this.checkpoint(),
             changed: () => this.sync(),
-            region: () => this.openRegion()
+            region: () => this.openRegion(),
+            workAction: () => {
+                this.workPoseRemainingMs = 1_100;
+            }
         });
         const camera = this.cameras.main;
         camera.setBackgroundColor('#304839').setBounds(0, 0, 1536, 1024);
@@ -289,6 +302,8 @@ export class SettlementScene extends Scene {
             this.checkpoint();
             const b = this.plan;
             this.session.place(b.kind as Plan, { x: b.x, y: b.y }, b.turned, this.art.workers.map(a => a.foot));
+            this.playerFacing = facingBetweenPoints(this.art.player.foot, centre(door(b)), this.playerFacing);
+            this.workPoseRemainingMs = 1_100;
             this.sync();
             this.cancelPlan();
             this.hud.toast('Foundation marked. Builders will work as the day passes, or help at the entrance.');
@@ -336,6 +351,15 @@ export class SettlementScene extends Scene {
 
     private interact() {
         if (this.target && !this.hud.focused) {
+            const dx = this.target.point.x - this.art.player.foot.x;
+            const dy = this.target.point.y - this.art.player.foot.y;
+            const dist = Math.hypot(dx, dy);
+            if (dist > 0.01) {
+                this.facing.x = dx / dist;
+                this.facing.y = dy / dist;
+                this.playerFacing = facingFromWorldDelta(dx, dy, this.playerFacing);
+            }
+            this.interactPoseRemainingMs = PROTAGONIST_SPEC.interactHoldMs;
             this.hud.open(this.target.panel, this.target.id);
             this.path = [];
             this.pagehide();
@@ -438,15 +462,29 @@ export class SettlementScene extends Scene {
             const y = a.foot.y + dy * ms * 0.0041;
             if (canStand(this.grid, x, a.foot.y)) a.foot.x = x;
             if (canStand(this.grid, a.foot.x, y)) a.foot.y = y;
-            a.back = dy < -0.36;
-            a.left = dx < -0.18;
+            this.playerFacing = facingFromWorldDelta(dx, dy, this.playerFacing);
+            this.workPoseRemainingMs = 0;
+            this.interactPoseRemainingMs = 0;
+        }
+        if (this.workPoseRemainingMs > 0) {
+            this.workPoseRemainingMs = Math.max(0, this.workPoseRemainingMs - ms);
+        }
+        if (this.interactPoseRemainingMs > 0) {
+            this.interactPoseRemainingMs = Math.max(0, this.interactPoseRemainingMs - ms);
         }
         if (!moving && this.moving) this.pagehide();
         this.moving = moving;
         if (this.atmosphere?.tick(delta)) {
             this.applyAtmosphere();
         }
-        this.art.pose(a, moving, false, time);
+        const playerAction: ProtagonistAction = moving
+            ? 'walk'
+            : this.workPoseRemainingMs > 0
+                ? 'work'
+                : (this.hud.interacting || this.interactPoseRemainingMs > 0)
+                    ? 'interact'
+                    : 'idle';
+        this.art.posePlayer(this.playerFacing, playerAction, time);
         this.runtime.simulation.setEngagedNpc(this.hud.conversingNpcId);
         this.art.tick(
             this.session.state,

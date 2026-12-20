@@ -2,6 +2,12 @@ import * as Phaser from 'phaser';
 import type { AtmosphereState } from '../../atmosphere/LocalAtmosphere.ts';
 import { BERRIES, BEDS, centre, door, FIXED, occupancy, project, route, size, TREES, walkable, WOOD, type Building, type Point } from '../../founding/Clearing.ts';
 import { scheduledStageForResident } from '../../founding/NpcSchedule.ts';
+import {
+    PROTAGONIST_SPEC,
+    resolveProtagonistPose,
+    type FacingDirection,
+    type ProtagonistAction
+} from '../../founding/Protagonist.ts';
 import { busy, effort, PEOPLE, routine, type FoundingState } from '../../founding/SettlementSession.ts';
 
 const base = import.meta.env.BASE_URL + 'founding/';
@@ -10,6 +16,10 @@ export function loadClearing(scene: Phaser.Scene) {
     for(let y=0;y<2;y++)for(let x=0;x<3;x++){
         const key='ground-'+x+'-'+y; scene.load.image(texture(key),base+key+'.jpg');
     }
+    scene.load.spritesheet(texture(PROTAGONIST_SPEC.assetKey), base + PROTAGONIST_SPEC.assetKey + '.png', {
+        frameWidth: PROTAGONIST_SPEC.frameWidth,
+        frameHeight: PROTAGONIST_SPEC.frameHeight
+    });
     for(const key of ['structures','woodland','people','neighbours']){
         const actor=key==='people'||key==='neighbours';
         scene.load.spritesheet(texture(key),base+key+'.png',{frameWidth:actor?96:256,frameHeight:actor?112:256});
@@ -19,7 +29,7 @@ export function unloadClearing(scene: Phaser.Scene) {
     for(const key of scene.textures.getTextureKeys().filter(k=>k.startsWith('founding-')))scene.textures.remove(key);
 }
 type Actor = {id:string; foot:Point; sprite:Phaser.GameObjects.Image; shade:Phaser.GameObjects.Ellipse; column:number; sheet:string;
-    route:Point[]; index:number; stage:number; job:string; goal:string; elapsed:number; back:boolean; left:boolean; frame:number};
+    route:Point[]; index:number; stage:number; job:string; goal:string; elapsed:number; back:boolean; left:boolean; frame:number; facing?:FacingDirection};
 type Prop = {image:Phaser.GameObjects.Image; baseY:number; width:number; height:number; top?:Phaser.GameObjects.Image};
 type ShadowSprite = {image:Phaser.GameObjects.Image; baseX:number};
 type GlowEmitter = {
@@ -90,7 +100,7 @@ export class ClearingView {
         for (const [x,y,w] of TREES)
             this.staticProp('woodland',0,{x,y},w,w*1.14);
         this.createNaturalNocturnalLights();
-        this.player=this.actor('leader',0,s.leader,0);
+        this.player=this.protagonist(s.leader);
         this.selected=scene.add.graphics().setDepth(5);
         this.sync(s);
     }
@@ -180,6 +190,32 @@ export class ClearingView {
                 blinkSpeed: 0.0017 + (idx % 5) * 0.00028
             });
         });
+    }
+    private protagonist(foot: Point): Actor {
+        const p = project(foot);
+        const sprite = this.scene.add.image(p.x, p.y, texture(PROTAGONIST_SPEC.assetKey), 0)
+            .setOrigin(PROTAGONIST_SPEC.originX, PROTAGONIST_SPEC.originY)
+            .setDisplaySize(PROTAGONIST_SPEC.displayWidth, PROTAGONIST_SPEC.displayHeight)
+            .setDepth(p.y + 1);
+        const shade = this.scene.add.ellipse(p.x, p.y - 2, 22, 7, 0x302712, 0.32).setDepth(3);
+        return {
+            id: 'leader',
+            foot: { ...foot },
+            sprite,
+            shade,
+            sheet: PROTAGONIST_SPEC.assetKey,
+            column: 0,
+            route: [],
+            index: 0,
+            stage: 1,
+            job: '',
+            goal: '',
+            elapsed: 0,
+            back: false,
+            left: false,
+            frame: 0,
+            facing: 'S'
+        };
     }
     private actor(id:string,look:number,foot:Point,phase:number):Actor {
         const sheet=look>=4?'neighbours':'people', column=look>=4?look-4:look;
@@ -297,6 +333,23 @@ export class ClearingView {
             this.structures.push(g);
         }
         this.props.push(prop);this.structures.push(image,shadow);
+    }
+    posePlayer(facing: FacingDirection, action: ProtagonistAction, time: number) {
+        const a = this.player;
+        const p = project(a.foot);
+        if (a.sprite.x !== p.x || a.sprite.y !== p.y) {
+            a.sprite.setPosition(p.x, p.y).setDepth(p.y + 1);
+            a.shade.setPosition(p.x, p.y - 2);
+        }
+        const resolved = resolveProtagonistPose(facing, action, time);
+        a.facing = resolved.facing;
+        a.back = facing === 'N' || facing === 'NE' || facing === 'NW';
+        a.left = resolved.flipX;
+        if (resolved.frame !== a.frame) {
+            a.frame = resolved.frame;
+            a.sprite.setFrame(resolved.frame);
+        }
+        a.sprite.setFlipX(resolved.flipX);
     }
     pose(a:Actor,moving:boolean,work:boolean,time:number) {
         const p=project(a.foot);

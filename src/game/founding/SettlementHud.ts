@@ -28,6 +28,7 @@ export interface HudCommands {
     changed(): void;
     region(): void;
     checkpoint(): void;
+    workAction?(): void;
 }
 
 const el = (tag: string, text = '', cls = '') => {
@@ -103,6 +104,15 @@ export class SettlementHud {
 
     get focused() {
         return this.panel !== 'none' || !this.preview.hidden;
+    }
+
+    /** True while the player is actively interacting with a person, worksite, or clearing fixture. */
+    get interacting() {
+        return this.panel === 'person' ||
+            this.panel === 'building' ||
+            this.panel === 'fire' ||
+            this.panel === 'wagon' ||
+            this.panel === 'plot';
     }
 
     /** Returns the resident id when in an active NPC conversation, otherwise null. */
@@ -329,7 +339,10 @@ export class SettlementHud {
                 add(row('Construction', b.work + ' / ' + effort(b)), row('Unused reserved timber', String(b.reserved)));
                 choose(
                     b.helped ? 'Work prepared' : 'Help build today',
-                    () => this.run(() => this.session.help(b.id), 'Timber prepared. Your help counts when the day’s work settles.')
+                    () => this.run(() => {
+                        this.session.help(b.id);
+                        this.cmd.workAction?.();
+                    }, 'Timber prepared. Your help counts when the day’s work settles.')
                 );
                 choose(
                     'Cancel · return ' + b.reserved + ' timber',
