@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_DAY_CYCLE_MS, WorldClock } from '../src/founding/WorldClock.ts';
+import { DEFAULT_DAY_CYCLE_MS, WORLD_TIME_CONFIG, WorldClock } from '../src/founding/WorldClock.ts';
 import { SettlementSession } from '../src/founding/SettlementSession.ts';
 import { CampaignRuntime } from '../src/campaign/CampaignRuntime.ts';
 import { CAMPAIGN_STORAGE_KEY } from '../src/campaign/CampaignStore.ts';
@@ -53,10 +53,14 @@ describe('Continuous settlement WorldClock (replaces End Turn)', () => {
         const mealsBefore = session.state.meals;
         const timberBefore = session.state.timber;
 
+        assert.equal(WORLD_TIME_CONFIG.temporaryDevDayCycleMs, 300_000);
+        assert.equal(DEFAULT_DAY_CYCLE_MS, 300_000);
+
         // Simulate 3 continuous day cycles passing while the player explores.
+        const stepsPerDay = DEFAULT_DAY_CYCLE_MS / 1_000;
         for (let day = 0; day < 3; day++) {
             let completed = 0;
-            for (let step = 0; step < 24; step++) {
+            for (let step = 0; step < stepsPerDay; step++) {
                 completed += clock.advance(1_000);
             }
             assert.equal(completed, 1);

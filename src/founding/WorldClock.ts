@@ -1,14 +1,15 @@
 /**
- * Authoritative world-time configuration.
+ * Authoritative world-simulation time configuration.
  *
- * NOTE: `temporaryDevDayCycleMs` (24s) is a temporary development pace so
- * multi-day progression can be observed quickly while building the game.
- * It is NOT the final gameplay day length. All day phases and NPC schedules
- * derive from normalized progress (`elapsedMs / cycleMs`) so tuning this single
- * value scales the entire world cleanly.
+ * NOTE: `temporaryDevDayCycleMs` (5 minutes / 300,000 ms) is a temporary
+ * development pace for in-game simulation days, NPC schedules, and settlement
+ * progression. It is independent of player local time (visual day/night
+ * atmosphere) and is NOT the final gameplay day length. All simulation day
+ * phases and NPC schedules derive from normalized progress (`elapsedMs / cycleMs`)
+ * so tuning this single value scales the simulation cleanly.
  */
 export const WORLD_TIME_CONFIG = Object.freeze({
-    temporaryDevDayCycleMs: 24_000,
+    temporaryDevDayCycleMs: 300_000,
     /** Caps a single frame/resume delta so browser tab suspension cannot corrupt simulation. */
     maxStepDeltaMs: 1_000
 });
