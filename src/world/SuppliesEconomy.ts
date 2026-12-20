@@ -236,6 +236,23 @@ export class SuppliesEconomy {
     }
 
     /**
+     * Reconciles a faction's balance with authoritative campaign state.
+     * Rejects negative, non-finite, or unsafe values.
+     */
+    setSupplies(amount: number, faction: FactionId = 'player'): boolean {
+        if (
+            typeof amount !== 'number' ||
+            !Number.isSafeInteger(amount) ||
+            amount < 0
+        ) {
+            return false;
+        }
+
+        this.balances.set(faction, amount);
+        return true;
+    }
+
+    /**
      * Low-level compensation primitive used by domain transactions. Refuses to
      * create an unsafe balance.
      */

@@ -54,6 +54,7 @@ export interface CampaignMeta {
 export interface CampaignClock {
     settlementShift: number;
     regionalRound: number;
+    dayElapsedMs: number;
 }
 
 export interface HomeSettlementState {
@@ -81,9 +82,20 @@ export interface RegionalSettlementState {
     deliveredMeals: number;
 }
 
+export interface ProvisioningTransaction {
+    readonly id: string;
+    readonly shift: number;
+    readonly round: number;
+    readonly mealsSpent: number;
+    readonly timberSpent: number;
+    readonly suppliesGained: number;
+    readonly source: 'wagon' | 'region';
+}
+
 export interface EconomyState {
     supplies: number;
     lastSuppliesEarned: number | null;
+    ledger: ProvisioningTransaction[];
 }
 
 export interface KnowledgeState {
@@ -152,7 +164,8 @@ export function createInitialWorldState(): WorldState {
         },
         clock: {
             settlementShift: 1,
-            regionalRound: 1
+            regionalRound: 1,
+            dayElapsedMs: 0
         },
         homeSettlement: {
             site: HOME_SITE_KEY,
@@ -197,7 +210,8 @@ export function createInitialWorldState(): WorldState {
         },
         economy: {
             supplies: 0,
-            lastSuppliesEarned: null
+            lastSuppliesEarned: null,
+            ledger: []
         },
         knowledge: {
             discoveredHexes: [ESCORT_SURVEY_HEXES[0]],
@@ -312,6 +326,9 @@ export function validateWorldState(state: unknown): asserts state is WorldState 
     if (!isNonNegativeInt(s.clock.regionalRound) || s.clock.regionalRound < 1) {
         fail('invalid regionalRound.');
     }
+    if (!isNonNegativeInt(s.clock.dayElapsedMs)) {
+        fail('invalid dayElapsedMs.');
+    }
 
     const h = s.homeSettlement;
     if (!h || typeof h !== 'object') fail('missing homeSettlement.');
@@ -397,9 +414,30 @@ export function validateWorldState(state: unknown): asserts state is WorldState 
     if (
         !s.economy ||
         !isNonNegativeInt(s.economy.supplies) ||
-        (s.economy.lastSuppliesEarned !== null && !isNonNegativeInt(s.economy.lastSuppliesEarned))
+        (s.economy.lastSuppliesEarned !== null && !isNonNegativeInt(s.economy.lastSuppliesEarned)) ||
+        !Array.isArray(s.economy.ledger)
     ) {
         fail('invalid economy state.');
+    }
+    const seenTransactions = new Set<string>();
+    for (const tx of s.economy.ledger) {
+        if (
+            !tx ||
+            typeof tx.id !== 'string' ||
+            !tx.id.trim() ||
+            seenTransactions.has(tx.id) ||
+            !isNonNegativeInt(tx.shift) ||
+            tx.shift < 1 ||
+            !isNonNegativeInt(tx.round) ||
+            tx.round < 1 ||
+            !isNonNegativeInt(tx.mealsSpent) ||
+            !isNonNegativeInt(tx.timberSpent) ||
+            !isNonNegativeInt(tx.suppliesGained) ||
+            (tx.source !== 'wagon' && tx.source !== 'region')
+        ) {
+            fail('invalid economy ledger transaction.');
+        }
+        seenTransactions.add(tx.id);
     }
 
     if (

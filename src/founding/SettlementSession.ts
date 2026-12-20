@@ -179,6 +179,68 @@ export function deliveryProblem(s: FoundingState) {
     return '';
 }
 
+export interface DaySettlementDiff {
+    readonly day: number;
+    readonly completedBuildings: readonly {
+        readonly id: string;
+        readonly kind: Building['kind'];
+        readonly level: number;
+    }[];
+    readonly fenArrived: boolean;
+}
+
+/**
+ * Single authoritative settlement day-boundary transition shared by
+ * SettlementSession.finishShift() and WorldSimulation.
+ */
+export function applyDaySettlement(w: WorldState, nextDayElapsedMs = 0): DaySettlementDiff {
+    const h = w.homeSettlement;
+    const beforeLevels = new Map(h.buildings.map(b => [b.id, b.level]));
+    const wasWelcomed = h.welcomed;
+    const f = forecast(projectFoundingState(w));
+    h.meals = f.nextMeals;
+    h.timber = f.nextTimber;
+    for (const b of h.buildings.filter(busy)) {
+        const total = effort(b);
+        const cost = b.level ? 3 : DEFINITIONS[b.kind].cost;
+        b.work += Number(b.helped) + h.residents.filter(r => r.job === 'build/' + b.id).length;
+        b.helped = false;
+        b.reserved = Math.ceil(Math.max(0, total - b.work) * cost / total);
+        if (b.work >= total) {
+            b.level++;
+            b.work = 0;
+            for (const r of h.residents) {
+                if (r.job === 'build/' + b.id) {
+                    r.job = b.kind === 'dwelling' ? 'deadwood' : 'staff/' + b.id;
+                }
+            }
+        }
+    }
+    if (h.invite && !welcomeProblem(projectFoundingState(w))) {
+        h.residents.push(...PEOPLE.slice(4).map(p => ({ id: p.id, job: 'forage' })));
+        h.welcomed = true;
+        h.invite = false;
+    }
+    w.clock.settlementShift++;
+    w.clock.dayElapsedMs = Math.max(0, Math.floor(nextDayElapsedMs));
+
+    const projected = projectFoundingState(w);
+    if (w.homeSettlement.completedShift === null && established(projected)) {
+        w.homeSettlement.completedShift = w.clock.settlementShift;
+        w.campaign.milestones['founding-complete'] = w.clock.settlementShift;
+    }
+
+    const completedBuildings = h.buildings
+        .filter(b => b.level > (beforeLevels.get(b.id) ?? 0))
+        .map(b => ({ id: b.id, kind: b.kind, level: b.level }));
+
+    return {
+        day: w.clock.settlementShift,
+        completedBuildings,
+        fenArrived: !wasWelcomed && h.welcomed
+    };
+}
+
 function demand(ok: unknown, message: string): asserts ok {
     if (!ok) throw Error(message);
 }
@@ -295,34 +357,9 @@ export class SettlementSession {
         });
     }
 
-    finishShift() {
+    finishShift(nextDayElapsedMs = 0) {
         this.commit(w => {
-            const h = w.homeSettlement;
-            const f = forecast(projectFoundingState(w));
-            h.meals = f.nextMeals;
-            h.timber = f.nextTimber;
-            for (const b of h.buildings.filter(busy)) {
-                const total = effort(b);
-                const cost = b.level ? 3 : DEFINITIONS[b.kind].cost;
-                b.work += Number(b.helped) + h.residents.filter(r => r.job === 'build/' + b.id).length;
-                b.helped = false;
-                b.reserved = Math.ceil(Math.max(0, total - b.work) * cost / total);
-                if (b.work >= total) {
-                    b.level++;
-                    b.work = 0;
-                    for (const r of h.residents) {
-                        if (r.job === 'build/' + b.id) {
-                            r.job = b.kind === 'dwelling' ? 'deadwood' : 'staff/' + b.id;
-                        }
-                    }
-                }
-            }
-            if (h.invite && !welcomeProblem(projectFoundingState(w))) {
-                h.residents.push(...PEOPLE.slice(4).map(p => ({ id: p.id, job: 'forage' })));
-                h.welcomed = true;
-                h.invite = false;
-            }
-            w.clock.settlementShift++;
+            applyDaySettlement(w, nextDayElapsedMs);
         });
     }
 

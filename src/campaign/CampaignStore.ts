@@ -157,6 +157,24 @@ export class CampaignStore {
             let parsed: unknown;
             try {
                 parsed = JSON.parse(this.raw);
+                // Backward-compatible hydration for M1/M2/M3A v2 saves lacking economy.ledger or clock.dayElapsedMs.
+                if (parsed && typeof parsed === 'object') {
+                    const obj = parsed as Record<string, unknown>;
+                    if (
+                        obj.economy &&
+                        typeof obj.economy === 'object' &&
+                        !('ledger' in obj.economy)
+                    ) {
+                        (obj.economy as Record<string, unknown>).ledger = [];
+                    }
+                    if (
+                        obj.clock &&
+                        typeof obj.clock === 'object' &&
+                        !('dayElapsedMs' in obj.clock)
+                    ) {
+                        (obj.clock as Record<string, unknown>).dayElapsedMs = 0;
+                    }
+                }
                 validateWorldState(parsed);
             } catch {
                 throw new CampaignStorageConflict(

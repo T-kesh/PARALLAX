@@ -1,5 +1,10 @@
 import { DEFINITIONS, type Building, type Plan } from '../../founding/Clearing.ts';
 import {
+    evaluateProvisioning,
+    PROVISIONING_PACK
+} from '../../campaign/Provisioning.ts';
+import type { DayPhase } from '../../founding/WorldClock.ts';
+import {
     beds,
     busy,
     complete,
@@ -12,7 +17,7 @@ import {
     welcomeProblem
 } from '../../founding/SettlementSession.ts';
 
-type Panel = 'none' | 'build' | 'people' | 'shift' | 'wagon' | 'fire' | 'building' | 'person' | 'plot';
+type Panel = 'none' | 'build' | 'people' | 'ledger' | 'wagon' | 'fire' | 'building' | 'person' | 'plot';
 
 export interface HudCommands {
     plan(kind: Plan): void;
@@ -59,6 +64,11 @@ export class SettlementHud {
     panel: Panel = 'none';
     private focusId = '';
     private frameNote = 0;
+    private provisioningLocked = false;
+    private dayPhase: DayPhase = 'Morning';
+    private dayProgress = 0;
+    private phaseLabel?: HTMLElement;
+    private phaseFill?: HTMLElement;
 
     constructor(private session: SettlementSession, private cmd: HudCommands) {
         const head = el('header', '', 'fd-head');
@@ -81,8 +91,8 @@ export class SettlementHud {
         this.dock.append(
             action('Build', () => this.open('build')),
             action('People', () => this.open('people')),
-            action('Region', () => this.cmd.region()),
-            action('Review shift', () => this.open('shift'), 'fd-main')
+            action('Ledger', () => this.open('ledger')),
+            action('Region', () => this.cmd.region(), 'fd-main')
         );
         (document.getElementById('app') ?? document.body).append(this.root);
         this.prompt.hidden = true;
@@ -93,6 +103,11 @@ export class SettlementHud {
 
     get focused() {
         return this.panel !== 'none' || !this.preview.hidden;
+    }
+
+    /** Returns the resident id when in an active NPC conversation, otherwise null. */
+    get conversingNpcId(): string | null {
+        return this.panel === 'person' && this.focusId ? this.focusId : null;
     }
 
     show() {
@@ -173,25 +188,56 @@ export class SettlementHud {
         if (b) b.disabled = !valid;
     }
 
+    setTimeOfDay(phase: DayPhase, progress: number) {
+        const pct = Math.max(0, Math.min(100, Math.round(progress * 100)));
+        if (phase === this.dayPhase && pct === Math.round(this.dayProgress * 100)) {
+            return;
+        }
+        this.dayPhase = phase;
+        this.dayProgress = progress;
+        if (this.phaseLabel) {
+            this.phaseLabel.textContent = phase;
+        }
+        if (this.phaseFill) {
+            this.phaseFill.style.width = `${pct}%`;
+        }
+    }
+
     refresh() {
         const s = this.session.state;
         const total = population(s);
-        this.stats.replaceChildren(
-            row('Shift', String(s.shift).padStart(2, '0')),
+        const dayCell = el('div', '', 'fd-row fd-day-cell');
+        dayCell.append(el('span', 'Day'));
+        const dayVal = el('strong', String(s.shift).padStart(2, '0'));
+        this.phaseLabel = el('em', this.dayPhase, 'fd-day-phase');
+        dayVal.append(this.phaseLabel);
+        const bar = el('div', '', 'fd-day-bar');
+        this.phaseFill = el('i', '');
+        this.phaseFill.style.width = `${Math.max(0, Math.min(100, Math.round(this.dayProgress * 100)))}%`;
+        bar.append(this.phaseFill);
+        dayCell.append(dayVal, bar);
+
+        const statNodes: HTMLElement[] = [
+            dayCell,
             row('Meals', String(s.meals)),
             row('Timber', String(s.timber)),
             row('Beds', total + ' / ' + beds(s))
-        );
+        ];
+        const supplies = this.session.runtime.state.economy.supplies;
+        if (s.agreement || supplies > 0) {
+            statNodes.push(row('Supplies', String(supplies)));
+        }
+        this.stats.replaceChildren(...statNodes);
         this.objective.querySelector('p')?.remove();
         const hint = complete(s)
-            ? 'Chapter complete · The council road is open.'
+            ? 'Alder Clearing is established and the woodland road to Tallywood is open.'
             : s.buildings.length === 2
                 ? 'Find your people. Choose shelter or food first.'
                 : !s.welcomed
                     ? 'Prepare two beds and 14 meals for the Fen household.'
                     : !s.agreement
-                        ? 'Open Region to survey the escort road and send Tallywood four meals.'
-                        : 'Keep the household fed with a sustainable shift.';
+                        ? 'Open Region to survey the woodland road and send Tallywood four meals.'
+                        : 'Keep the household fed with a sustainable daily harvest.';
         this.objective.append(el('p', hint));
         if (!this.objective.querySelector('.fd-controls')) {
             this.objective.append(el('div', 'WASD or click to walk · E to interact · R for Region', 'fd-controls'));
@@ -206,7 +252,7 @@ export class SettlementHud {
             none: '',
             build: 'Lay a foundation',
             people: 'The household',
-            shift: 'Review the work shift',
+            ledger: 'Daily ledger',
             wagon: 'The supply wagon',
             fire: 'Around the cookfire',
             building: 'Worksite',
@@ -282,8 +328,8 @@ export class SettlementHud {
             if (busy(b)) {
                 add(row('Construction', b.work + ' / ' + effort(b)), row('Unused reserved timber', String(b.reserved)));
                 choose(
-                    b.helped ? 'Work prepared' : 'Help build this shift',
-                    () => this.run(() => this.session.help(b.id), 'Timber prepared. Your help counts at the shift boundary.')
+                    b.helped ? 'Work prepared' : 'Help build today',
+                    () => this.run(() => this.session.help(b.id), 'Timber prepared. Your help counts when the day’s work settles.')
                 );
                 choose(
                     'Cancel · return ' + b.reserved + ' timber',
@@ -307,48 +353,71 @@ export class SettlementHud {
                     () => this.run(() => this.session.welcome(), 'Invited. They arrive after a shift with two beds and 14 meals available.')
                 );
             }
-        } else if (this.panel === 'shift' || this.panel === 'wagon') {
+        } else if (this.panel === 'ledger' || this.panel === 'wagon') {
             message(
-                this.panel === 'shift'
-                    ? 'Workers complete their assignments and the household shares a meal.'
+                this.panel === 'ledger'
+                    ? 'Time moves continuously across the frontier, even while you view the regional map or speak with residents. Work and stores settle automatically at the end of each day.'
                     : 'Mara keeps the unreserved stock here.'
             );
             add(
+                row('Current day', `Day ${s.shift} · ${this.dayPhase}`),
                 row('Meals in store', String(s.meals)),
-                row('Food gathered', '+' + lines.food),
-                row('Meals needed', '−' + lines.consumed),
+                row('Food gathered / day', '+' + lines.food),
+                row('Meals needed / day', '−' + lines.consumed),
                 row('Unattended store loss', '−' + lines.spoilage),
-                row('Meals after shift', String(lines.nextMeals)),
+                row('Projected meals', String(lines.nextMeals)),
                 row('Timber available', String(s.timber)),
-                row('Timber gathered', '+' + lines.timber),
-                row('Timber after shift', String(lines.nextTimber)),
+                row('Timber gathered / day', '+' + lines.timber),
+                row('Projected timber', String(lines.nextTimber)),
                 row('Reserved for building', String(s.buildings.reduce((n, b) => n + b.reserved, 0)))
             );
             if (lines.shortage) message('Short by ' + lines.shortage + ' meals. Assign foragers or gardeners to recover.');
-            if (s.invite) message('The Fens arrive if the meal reserve reaches 14 after this shift.');
+            if (s.invite) message('The Fens arrive at day’s end if the meal reserve reaches 14.');
             for (const b of s.buildings.filter(busy)) add(row(DEFINITIONS[b.kind].name, this.workSummary(b)));
-            if (this.panel === 'shift') {
-                choose('Finish shift ' + s.shift, () => {
-                    const beforeLevels = new Map(this.session.state.buildings.map(b => [b.id, b.level]));
-                    const wasWelcomed = this.session.state.welcomed;
-                    let summary = 'Shift settled. The ledger and worksites are up to date.';
-                    this.run(() => {
-                        this.session.finishShift();
-                        this.panel = 'none';
-                        const after = this.session.state;
-                        const finished = after.buildings.filter(b => b.level > (beforeLevels.get(b.id) ?? 0));
-                        const notes: string[] = [];
-                        for (const b of finished) {
-                            notes.push(b.level === 2 ? DEFINITIONS[b.kind].name + ' loft completed.' : DEFINITIONS[b.kind].name + ' completed.');
-                        }
-                        if (!wasWelcomed && after.welcomed) {
-                            notes.push('Eda and Kit Fen arrived at Alder Clearing.');
-                        }
-                        if (notes.length > 0) summary = notes.join(' ');
-                    }, '');
-                    this.toast(summary);
-                });
+            if (this.panel === 'ledger') {
+                choose('Manage household work', () => this.open('people'));
             } else {
+                const world = this.session.runtime.state;
+                const evalProv = evaluateProvisioning(world);
+                add(
+                    el('h3', 'Regional provisioning'),
+                    row('Regional Supplies', String(world.economy.supplies)),
+                    row('Household meal floor', `${evalProv.mealFloor} meals kept`),
+                    row(
+                        'Crate cost',
+                        `${PROVISIONING_PACK.meals} meals + ${PROVISIONING_PACK.timber} timber → +${PROVISIONING_PACK.supplies} Supplies`
+                    )
+                );
+                if (!evalProv.eligible) {
+                    message(evalProv.message);
+                } else {
+                    message(
+                        `Leaves ${evalProv.mealsAfter} meals and ${evalProv.timberAfter} timber in the wagon.`
+                    );
+                }
+                const packBtn = action(
+                    `Pack ${PROVISIONING_PACK.supplies} regional Supplies`,
+                    () => {
+                        if (this.provisioningLocked) return;
+                        this.provisioningLocked = true;
+                        try {
+                            this.cmd.checkpoint();
+                            const result = this.session.runtime.packRegionalSupplies('wagon');
+                            this.cmd.changed();
+                            this.refresh();
+                            this.toast(result.message);
+                        } finally {
+                            this.provisioningLocked = false;
+                        }
+                    },
+                    'fd-choice'
+                );
+                packBtn.disabled = !evalProv.eligible;
+                add(packBtn);
+                if (world.economy.ledger.length > 0) {
+                    const totalPacked = world.economy.ledger.reduce((n, tx) => n + tx.suppliesGained, 0);
+                    add(row('Provisioned to date', `+${totalPacked} Supplies (${world.economy.ledger.length} crates)`));
+                }
                 choose('Review assignments', () => this.open('people'));
             }
         }

@@ -15,7 +15,7 @@ import { SuppliesEconomy } from '../src/world/SuppliesEconomy.ts';
 
 const hook = registerHooks({
     resolve(s, c, next) {
-        if ((s.includes('/presentation/') && !s.endsWith('/VisibilityPresentation.ts') && !s.endsWith('/TerrainScenery.ts')) || s.endsWith('/ui/Hud.ts')) {
+        if ((s.includes('/presentation/') && !s.endsWith('/VisibilityPresentation.ts') && !s.endsWith('/TerrainScenery.ts')) || s.endsWith('/ui/WarfareHud.ts')) {
             const name = s.split('/').pop().replace('.ts', '');
             return { shortCircuit: true, url: 'data:text/javascript,export class ' + name + ' {}' };
         }

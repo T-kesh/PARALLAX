@@ -28,6 +28,7 @@ export class SettlementScene extends Scene {
     private readonly session: SettlementSession;
     private art!: ClearingView;
     private hud!: SettlementHud;
+    private unsubscribeSimulation?: () => void;
     private grid!: Uint8Array;
     private keys!: Record<string, Input.Keyboard.Key>;
     private facing = { x: -0.65, y: -0.76 };
@@ -92,6 +93,23 @@ export class SettlementScene extends Scene {
             padding: { x: 6, y: 3 }
         }).setDepth(2100).setOrigin(0.5, 1).setVisible(false);
 
+        const sim = this.runtime.simulation;
+        this.art.reconcileSchedule(this.session.state, this.grid, sim.clock.progress);
+        this.hud.setTimeOfDay(sim.clock.phase, sim.clock.progress);
+        this.unsubscribeSimulation?.();
+        this.unsubscribeSimulation = sim.subscribe(event => {
+            if (!this.sys?.isActive()) return;
+            if (event.kind === 'time-changed') {
+                this.hud.setTimeOfDay(event.phase, event.progress);
+                return;
+            }
+            if (event.kind === 'day-settled') {
+                this.sync();
+                this.hud.refresh();
+                this.hud.setTimeOfDay(sim.clock.phase, sim.clock.progress);
+                this.hud.toast(event.summary);
+            }
+        });
         this.game.events.once('postrender', () => performance.mark('founding-controllable'));
     }
 
@@ -99,6 +117,8 @@ export class SettlementScene extends Scene {
         this.path = [];
         this.moving = false;
         this.cancelPlan();
+        this.runtime.simulation.setEngagedNpc(null);
+        this.runtime.simulation.checkpointClock();
         this.input.keyboard?.resetKeys();
         this.label?.setVisible(false);
         this.hud?.hide();
@@ -108,7 +128,10 @@ export class SettlementScene extends Scene {
         this.input.keyboard?.resetKeys();
         this.resize();
         this.sync();
+        const sim = this.runtime.simulation;
+        this.art.reconcileSchedule(this.session.state, this.grid, sim.clock.progress);
         this.hud?.show();
+        this.hud?.setTimeOfDay(sim.clock.phase, sim.clock.progress);
     }
 
     private openRegion() {
@@ -246,7 +269,7 @@ export class SettlementScene extends Scene {
             this.session.place(b.kind as Plan, { x: b.x, y: b.y }, b.turned, this.art.workers.map(a => a.foot));
             this.sync();
             this.cancelPlan();
-            this.hud.toast('Foundation marked. Review the shift or help at the entrance.');
+            this.hud.toast('Foundation marked. Builders will work as the day passes, or help at the entrance.');
         } catch (e) {
             this.hud.toast((e as Error).message);
         }
@@ -399,7 +422,15 @@ export class SettlementScene extends Scene {
         if (!moving && this.moving) this.pagehide();
         this.moving = moving;
         this.art.pose(a, moving, false, time);
-        this.art.tick(this.session.state, this.grid, ms, time, nowFocused);
+        this.runtime.simulation.setEngagedNpc(this.hud.conversingNpcId);
+        this.art.tick(
+            this.session.state,
+            this.grid,
+            ms,
+            time,
+            this.runtime.simulation.clock.progress,
+            this.runtime.simulation.engagedNpc
+        );
         if (!this.plan) this.fixedPreview = false;
         if (!nowFocused && time >= this.hintAt) {
             this.hintAt = time + 100;
@@ -412,6 +443,10 @@ export class SettlementScene extends Scene {
     }
 
     private shutdown() {
+        this.unsubscribeSimulation?.();
+        this.unsubscribeSimulation = undefined;
+        this.runtime.simulation.setEngagedNpc(null);
+        this.runtime.simulation.checkpointClock();
         this.events.off('sleep', this.handleSleep, this);
         this.events.off('wake', this.handleWake, this);
         this.events.off('destroy', this.shutdown, this);

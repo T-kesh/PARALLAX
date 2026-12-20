@@ -1,4 +1,8 @@
 import type { CampaignRuntime } from '../../campaign/CampaignRuntime.ts';
+import {
+    evaluateProvisioning,
+    PROVISIONING_PACK
+} from '../../campaign/Provisioning.ts';
 import { HOME_COORDINATE, HOME_SITE_ID, TALLYWOOD_SITE_ID } from '../../campaign/WorldState.ts';
 import {
     complete,
@@ -6,6 +10,7 @@ import {
     population,
     SettlementSession
 } from '../../founding/SettlementSession.ts';
+import type { DayPhase } from '../../founding/WorldClock.ts';
 import type { RegionalKnowledge } from '../../world/RegionalKnowledge.ts';
 import type { StrategicLocation } from '../../world/StrategicLocations.ts';
 import type { WorldTile } from '../../world/WorldGenerator.ts';
@@ -13,7 +18,6 @@ import { formatCoordinates, formatDefence, formatMovement } from './Theme.ts';
 
 export interface RegionHudCommands {
     onReturnToSettlement: () => void;
-    onOpenWarfare: () => void;
     onCenterHome: () => void;
     onChanged: () => void;
 }
@@ -58,10 +62,13 @@ export class RegionHud {
     private sheet = el('article', '', 'fd-sheet');
     private note = el('output', '', 'fd-notice');
     private dock = el('nav', '', 'fd-dock');
-    private warfareButton: HTMLButtonElement;
-    private warfareTab: HTMLButtonElement;
     private selection: RegionSelection | null = null;
     private frameNote = 0;
+    private provisioningLocked = false;
+    private dayPhase: DayPhase = 'Morning';
+    private dayProgress = 0;
+    private phaseLabel?: HTMLElement;
+    private phaseFill?: HTMLElement;
 
     constructor(
         private readonly runtime: CampaignRuntime,
@@ -76,8 +83,7 @@ export class RegionHud {
         const homeTab = action('Settlement', () => this.cmd.onReturnToSettlement());
         const regionTab = action('Frontier Region', () => { }, 'is-active');
         regionTab.setAttribute('aria-current', 'page');
-        this.warfareTab = action('Road Charter', () => this.cmd.onOpenWarfare());
-        switcher.append(homeTab, regionTab, this.warfareTab);
+        switcher.append(homeTab, regionTab);
         head.append(brand, switcher, this.stats);
 
         const heading = el('div', '', 'fd-title');
@@ -85,11 +91,9 @@ export class RegionHud {
         this.goal.prepend(heading);
         this.note.setAttribute('aria-live', 'polite');
 
-        this.warfareButton = action('Road Charter', () => this.cmd.onOpenWarfare(), 'fd-main');
         this.dock.append(
-            action('Return to clearing', () => this.cmd.onReturnToSettlement()),
-            action('Center home', () => this.cmd.onCenterHome()),
-            this.warfareButton
+            action('Return to clearing', () => this.cmd.onReturnToSettlement(), 'fd-main'),
+            action('Center home', () => this.cmd.onCenterHome())
         );
 
         this.root.append(head, this.goal, this.note, this.sheet, this.dock);
@@ -130,15 +134,40 @@ export class RegionHud {
         }
     }
 
+    setTimeOfDay(phase: DayPhase, progress: number) {
+        const pct = Math.max(0, Math.min(100, Math.round(progress * 100)));
+        if (phase === this.dayPhase && pct === Math.round(this.dayProgress * 100)) {
+            return;
+        }
+        this.dayPhase = phase;
+        this.dayProgress = progress;
+        if (this.phaseLabel) {
+            this.phaseLabel.textContent = phase;
+        }
+        if (this.phaseFill) {
+            this.phaseFill.style.width = `${pct}%`;
+        }
+    }
+
     refresh() {
         const w = this.runtime.state;
         const s = this.session.state;
         const total = population(s);
         const summary = this.runtime.getHomeRegionalSummary();
 
+        const dayCell = el('div', '', 'fd-row fd-day-cell');
+        dayCell.append(el('span', 'Day'));
+        const dayVal = el('strong', String(w.clock.settlementShift).padStart(2, '0'));
+        this.phaseLabel = el('em', this.dayPhase, 'fd-day-phase');
+        dayVal.append(this.phaseLabel);
+        const bar = el('div', '', 'fd-day-bar');
+        this.phaseFill = el('i', '');
+        this.phaseFill.style.width = `${Math.max(0, Math.min(100, Math.round(this.dayProgress * 100)))}%`;
+        bar.append(this.phaseFill);
+        dayCell.append(dayVal, bar);
+
         this.stats.replaceChildren(
-            row('Shift', String(w.clock.settlementShift).padStart(2, '0')),
-            row('Round', String(w.clock.regionalRound).padStart(2, '0')),
+            dayCell,
             row('Meals', String(s.meals)),
             row('Timber', String(s.timber)),
             row('Supplies', String(w.economy.supplies))
@@ -146,20 +175,17 @@ export class RegionHud {
 
         this.goal.querySelector('p')?.remove();
         const hint = complete(s)
-            ? 'Chapter I complete. The council road is open to the Broken Road Charter.'
+            ? 'Alder Clearing is established and the woodland road to Tallywood is open.'
             : !summary.neighbour
-                ? 'Survey the escort road west toward Tallywood.'
+                ? 'Survey the woodland road west toward Tallywood.'
                 : !s.agreement
-                    ? 'Deliver four surplus meals to Tallywood to seal the council agreement.'
-                    : 'Agreement sealed. Return to Alder Clearing or march on the Road Charter.';
+                    ? 'Deliver four surplus meals to Tallywood to build trust along the road.'
+                    : 'Tallywood has accepted the clearing’s provisions. Return home or explore the surveyed region.';
         this.goal.append(el('p', hint));
         if (!this.goal.querySelector('.fd-controls')) {
             this.goal.append(el('div', 'Drag to pan · Scroll to zoom · Click discovered hex · R/Esc to return', 'fd-controls'));
         }
         this.goal.append(this.goal.querySelector('.fd-controls')!);
-
-        this.warfareButton.hidden = !s.agreement;
-        this.warfareTab.hidden = !s.agreement;
 
         const add = (...nodes: HTMLElement[]) => this.sheet.append(...nodes);
         const message = (t: string) => add(el('p', t));
@@ -196,6 +222,7 @@ export class RegionHud {
                     row('Population', String(total)),
                     row('Stores', `${s.meals} meals · ${s.timber} timber`)
                 );
+                this.renderProvisioningSection(add, message);
                 choose('Enter Alder Clearing', () => this.cmd.onReturnToSettlement());
             } else if (settlement && identity) {
                 add(
@@ -240,12 +267,48 @@ export class RegionHud {
         message(deliveryProblem(s) || 'Four surplus meals will provision the council’s road escorts.');
         if (!s.agreement) {
             choose('Deliver 4 meals', () =>
-                this.run(() => this.session.deliver(), 'Agreement sealed. The council offers a road commission.')
+                this.run(() => this.session.deliver(), 'Tallywood accepted the provisions. The woodland road is open.')
             );
         } else {
-            message('Road commission active. Your household and regional survey carry forward.');
-            choose('Open Broken Road Charter', () => this.cmd.onOpenWarfare());
+            message('Tallywood agreement active. Neighbourly trade and regional provisioning are open.');
+            this.renderProvisioningSection(add, message);
         }
+    }
+
+    private renderProvisioningSection(
+        add: (...nodes: HTMLElement[]) => void,
+        message: (t: string) => void
+    ) {
+        const evalProv = evaluateProvisioning(this.runtime.state);
+        add(
+            el('h3', 'Regional provisioning'),
+            row(
+                'Pack rate',
+                `${PROVISIONING_PACK.meals} meals + ${PROVISIONING_PACK.timber} timber → +${PROVISIONING_PACK.supplies} Supplies`
+            ),
+            row('Household meal floor', `${evalProv.mealFloor} meals kept`)
+        );
+        if (!evalProv.eligible) {
+            message(evalProv.message);
+        }
+        const packBtn = action(
+            `Pack ${PROVISIONING_PACK.supplies} regional Supplies`,
+            () => {
+                if (this.provisioningLocked) return;
+                this.provisioningLocked = true;
+                try {
+                    const result = this.runtime.packRegionalSupplies('region');
+                    this.cmd.onChanged();
+                    this.refresh();
+                    this.toast(result.message);
+                } finally {
+                    this.provisioningLocked = false;
+                }
+            },
+            'fd-choice'
+        );
+        packBtn.disabled = !evalProv.eligible;
+        add(packBtn);
     }
 
     destroy() {

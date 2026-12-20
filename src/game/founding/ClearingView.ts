@@ -1,5 +1,6 @@
 import * as Phaser from 'phaser';
 import { BEDS, centre, door, FIXED, occupancy, project, route, size, TREES, walkable, type Building, type Point } from '../../founding/Clearing.ts';
+import { scheduledStageForResident } from '../../founding/NpcSchedule.ts';
 import { busy, effort, PEOPLE, routine, type FoundingState } from '../../founding/SettlementSession.ts';
 
 const base = import.meta.env.BASE_URL + 'founding/';
@@ -26,7 +27,6 @@ export class ClearingView {
     private structures: Phaser.GameObjects.GameObject[]=[];
     private staticProps: Prop[]=[];
     private layout='';
-    private shift=0;
     private selected: Phaser.GameObjects.Graphics;
     private shadowTexture: string;
     constructor(private scene: Phaser.Scene, s:FoundingState) {
@@ -76,11 +76,10 @@ export class ClearingView {
                 const grid=occupancy(s.buildings);
                 a=this.actor(r.id,i>=4?i+1:PEOPLE[i].look,centre(walkable(grid,origin.x,origin.y)?origin:BEDS),i*.27);this.workers.push(a);
             }
-            if(changed || a.job!==r.job || this.shift!==s.shift) a.goal='';
-            if(a.job!==r.job || this.shift!==s.shift){a.stage=1;a.elapsed=i*.27;}
+            if(changed || a.job!==r.job) a.goal='';
+            if(a.job!==r.job){a.stage=1;a.elapsed=i*.27;}
             a.job=r.job;
         }
-        this.shift=s.shift;
     }
     private building(b:Building){
         const dim=size(b), foot=project({x:b.x+dim.w*.5,y:b.y+dim.h-.12});
@@ -126,41 +125,82 @@ export class ClearingView {
         if(frame!==a.frame){a.frame=frame;a.sprite.setFrame(frame);}
         a.sprite.setFlipX(a.back && moving && !work ? Boolean(stride) : a.left);
     }
-    tick(s:FoundingState,grid:Uint8Array,ms:number,time:number,paused:boolean){
-        for(const [i,a] of this.workers.entries()){
-            let moving=false;
-            if(!paused){
-                if(!a.goal) {
-                    const target=routine(s,i,a.stage);
-                    const path=route(grid,a.foot,target);
-                    a.route=path ?? [];a.index=0;a.goal='routed';
-                    if(a.route.length) a.route.unshift(centre(a.foot));
-                    if(path)a.route.push({x:target.x+(i%3-1)*.29,y:target.y+(i%2-.5)*.48});
+    reconcileSchedule(s: FoundingState, grid: Uint8Array, dayProgress: number) {
+        for (const [i, a] of this.workers.entries()) {
+            const targetStage = scheduledStageForResident(dayProgress, i);
+            if (a.stage !== targetStage) {
+                const target = routine(s, i, targetStage);
+                const offset = {
+                    x: target.x + (i % 3 - 1) * 0.25,
+                    y: target.y + (i % 2 - 0.5) * 0.35
+                };
+                const dest = walkable(grid, offset.x, offset.y) ? offset : target;
+                if (walkable(grid, dest.x, dest.y)) {
+                    a.foot = { ...dest };
                 }
-                const next=a.route[a.index];
-                if(next){
-                    const dx=next.x-a.foot.x,dy=next.y-a.foot.y,dist=Math.hypot(dx,dy);
-                    const step=ms*.00165;
-                    if(dist<=step){a.foot={...next};a.index++;}
-                    else {a.foot.x+=dx/dist*step;a.foot.y+=dy/dist*step;}
-                    if(dist>.04){a.back=dy<-.3;a.left=dx<-.12;}
-                    moving=true;
-                }else{
-                    a.elapsed+=ms/1000;
-                    const wait=a.stage===2?19+i: a.stage===3?3:1.4;
-                    if(a.elapsed>wait){
-                        a.elapsed=0;a.stage=a.stage===3?0:a.stage+1;a.goal='';
-                    }
-                }
+                a.stage = targetStage;
+                a.route = [];
+                a.index = 0;
+                a.goal = 'routed';
+                this.pose(a, false, targetStage === 2 && a.job !== 'stores', 0);
             }
-            this.pose(a,moving,a.stage===2 && (a.job.startsWith('build/')||a.job.startsWith('staff/')||(!moving && a.job!=='stores')),time+i*170);
         }
-        const px=this.player.sprite.x,py=this.player.sprite.y;
-        const fade=(p:Prop)=>{
-            const overlap=py<p.baseY && py>p.baseY-p.height-12 && Math.abs(px-p.image.x)<p.width*.35;
-            p.image.setAlpha(overlap ? (p.top ? .75 : .55) : 1);p.top?.setAlpha(overlap ? .28 : 1);
+    }
+    tick(
+        s: FoundingState,
+        grid: Uint8Array,
+        ms: number,
+        time: number,
+        dayProgress: number,
+        pausedActorId: string | null = null
+    ) {
+        for (const [i, a] of this.workers.entries()) {
+            let moving = false;
+            if (a.id === pausedActorId) {
+                // Individual conversation pause: only this resident stops and faces the player.
+                const dx = this.player.foot.x - a.foot.x;
+                const dy = this.player.foot.y - a.foot.y;
+                if (Math.abs(dx) > 0.05 || Math.abs(dy) > 0.05) {
+                    a.back = dy < -0.3;
+                    a.left = dx < -0.12;
+                }
+                this.pose(a, false, false, time + i * 170);
+                continue;
+            }
+
+            const scheduledStage = scheduledStageForResident(dayProgress, i);
+            if (a.stage !== scheduledStage) {
+                a.stage = scheduledStage;
+                a.goal = '';
+            }
+
+            if (!a.goal) {
+                const target = routine(s, i, a.stage);
+                const path = route(grid, a.foot, target);
+                a.route = path ?? [];
+                a.index = 0;
+                a.goal = 'routed';
+                if (a.route.length) a.route.unshift(centre(a.foot));
+                if (path) a.route.push({ x: target.x + (i % 3 - 1) * 0.29, y: target.y + (i % 2 - 0.5) * 0.48 });
+            }
+            const next = a.route[a.index];
+            if (next) {
+                const dx = next.x - a.foot.x, dy = next.y - a.foot.y, dist = Math.hypot(dx, dy);
+                const step = ms * 0.00165;
+                if (dist <= step) { a.foot = { ...next }; a.index++; }
+                else { a.foot.x += dx / dist * step; a.foot.y += dy / dist * step; }
+                if (dist > 0.04) { a.back = dy < -0.3; a.left = dx < -0.12; }
+                moving = true;
+            }
+            const working = a.stage === 2 && !moving && (a.job.startsWith('build/') || a.job.startsWith('staff/') || a.job !== 'stores');
+            this.pose(a, moving, working, time + i * 170);
+        }
+        const px = this.player.sprite.x, py = this.player.sprite.y;
+        const fade = (p: Prop) => {
+            const overlap = py < p.baseY && py > p.baseY - p.height - 12 && Math.abs(px - p.image.x) < p.width * 0.35;
+            p.image.setAlpha(overlap ? (p.top ? 0.75 : 0.55) : 1); p.top?.setAlpha(overlap ? 0.28 : 1);
         };
-        this.props.forEach(fade);this.staticProps.forEach(fade);
+        this.props.forEach(fade); this.staticProps.forEach(fade);
     }
     mark(point?:Point) {
         this.selected.clear();

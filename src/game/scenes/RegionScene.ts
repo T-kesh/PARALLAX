@@ -43,6 +43,7 @@ export class RegionScene extends Scene {
     private routeOverlay!: Phaser.GameObjects.Graphics;
     private mapLabels!: Phaser.GameObjects.Container;
     private hud!: RegionHud;
+    private unsubscribeSimulation?: () => void;
 
     private dragging = false;
     private dragMoved = false;
@@ -120,7 +121,7 @@ export class RegionScene extends Scene {
             this.hexSize,
             (col, row) => this.hexGrid.get(col, row),
             id => this.runtime.state.settlements[id]?.developmentLevel ?? 0,
-            this.runtime.boundChapter.objective.id
+            ''
         );
         this.settlementRenderer.render(world.locations);
         this.fogOfWar = new FogOfWarRenderer(
@@ -138,13 +139,27 @@ export class RegionScene extends Scene {
 
         this.hud = new RegionHud(this.runtime, this.session, {
             onReturnToSettlement: () => this.returnToSettlement(),
-            onOpenWarfare: () => this.openWarfare(),
             onCenterHome: () => this.centerOnHome(true),
             onChanged: () => this.syncFromRuntime()
         });
 
         this.configureCamera(worldWidth, worldHeight);
         this.syncFromRuntime();
+        const sim = this.runtime.simulation;
+        this.hud.setTimeOfDay(sim.clock.phase, sim.clock.progress);
+        this.unsubscribeSimulation?.();
+        this.unsubscribeSimulation = sim.subscribe(event => {
+            if (!this.sys?.isActive()) return;
+            if (event.kind === 'time-changed') {
+                this.hud.setTimeOfDay(event.phase, event.progress);
+                return;
+            }
+            if (event.kind === 'day-settled') {
+                this.syncFromRuntime();
+                this.hud.setTimeOfDay(sim.clock.phase, sim.clock.progress);
+                this.hud.toast(event.summary);
+            }
+        });
 
         this.scale.on('resize', this.handleResize, this);
         this.input.on('pointerdown', this.handlePointerDown, this);
@@ -169,7 +184,9 @@ export class RegionScene extends Scene {
     private handleWake() {
         this.handleResize();
         this.syncFromRuntime();
+        const sim = this.runtime.simulation;
         this.hud?.show();
+        this.hud?.setTimeOfDay(sim.clock.phase, sim.clock.progress);
     }
 
     private syncFromRuntime() {
@@ -262,17 +279,6 @@ export class RegionScene extends Scene {
             this.scene.wake('Settlement');
         } else {
             this.scene.launch('Settlement');
-        }
-    }
-
-    private openWarfare() {
-        if (!this.sys.isActive()) return;
-        this.runtime.setPerspective('warfare');
-        this.scene.sleep('Region');
-        if (this.scene.isSleeping('Game')) {
-            this.scene.wake('Game');
-        } else {
-            this.scene.launch('Game');
         }
     }
 
@@ -395,6 +401,8 @@ export class RegionScene extends Scene {
     }
 
     private handleShutdown() {
+        this.unsubscribeSimulation?.();
+        this.unsubscribeSimulation = undefined;
         this.events.off('sleep', this.handleSleep, this);
         this.events.off('wake', this.handleWake, this);
         this.events.off('destroy', this.handleShutdown, this);

@@ -155,6 +155,19 @@ export class SettlementControlRegistry {
         };
     }
 
+    /**
+     * Synchronizes a known site's controller from authoritative campaign state.
+     * Unknown site ids are ignored safely.
+     */
+    restoreController(siteId: string, controller: FactionId | null): boolean {
+        const state = this.states.get(siteId);
+        if (!state) {
+            return false;
+        }
+        state.controller = controller;
+        return true;
+    }
+
     /** Stable ownership snapshot for resolution boundaries and rendering. */
     getOwnershipSnapshot(): ReadonlyMap<string, FactionId | null> {
         const controllers = new Map<string, FactionId | null>();

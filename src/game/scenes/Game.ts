@@ -32,7 +32,17 @@ import { CharterSession } from '../../world/CharterSession.ts';
 import type { CampaignRuntime } from '../../campaign/CampaignRuntime.ts';
 import { CampaignSave, SaveConflict, type CampaignAction } from '../CampaignSave.ts';
 import { decodeBattleOutcome, type BattleStance } from '../../world/Battle.ts';
-import type { BattleHudState } from '../ui/BattlePanel.ts';
+import type {
+    BattleHudState,
+    HudCallbacks,
+    HudRecruitmentState,
+    HudRoutePreview,
+    HudSettlementContext,
+    HudState,
+    HudWorldSummary,
+    TooltipRoutePreview
+} from '../ui/HudTypes.ts';
+import { WarfareHud } from '../ui/WarfareHud.ts';
 import {
     RoundLifecycle,
     createLocalRoundLifecycle,
@@ -62,18 +72,7 @@ import { RegionDebugRenderer } from
 import { visibilityPresentation } from '../presentation/VisibilityPresentation.ts';
 import { describeArmyStatus } from '../ui/ArmyStatus.ts';
 import {
-    Hud,
-    type HudRecruitmentState,
-    type HudRoutePreview,
-    type HudSettlementContext,
-    type HudState,
-    type HudWorldSummary,
-    type TooltipRoutePreview
-} from '../ui/Hud.ts';
-import {
-    MAP_VIEWPORT,
     SETTLEMENT_META,
-    UI_LAYOUT,
     formatCoordinates,
     formatDefence,
     formatMovement
@@ -115,9 +114,7 @@ export class Game extends Scene {
     private rivalView!: ArmyMarkerView;
     private scenario!: RivalScenario<MapTile>;
     private chapter!: CharterSession;
-    private hud!: Hud;
-    private uiCamera!: Phaser.Cameras.Scene2D.Camera;
-    private mapRenderables: Phaser.GameObjects.GameObject[] = [];
+    private hud!: WarfareHud;
     private army!: Army;
     private movementController!: ArmyMovementController<MapTile>;
     private armyVisibility!: ArmyVisibility;
@@ -132,10 +129,6 @@ export class Game extends Scene {
     private readonly runtime?: CampaignRuntime;
     private save?: CampaignSave;
     private saveError = '';
-    private regionReturnButton?: HTMLElement;
-    private uiScale = 1;
-    private uiOffsetX = 0;
-    private uiOffsetY = 0;
     private worldBounds = { width: 0, height: 0 };
     private invalidateScene = () => {
         this.animationEpoch++;
@@ -193,9 +186,7 @@ export class Game extends Scene {
         this.worldBounds = worldBounds;
         if (this.save) this.restoreCampaign();
         this.createHud();
-        this.createUiCamera();
         this.configureCamera(worldBounds.width, worldBounds.height);
-        this.mountRegionReturnButton();
 
         this.scale.on('resize', this.handleResize, this);
         this.events.on('sleep', this.handleSleep, this);
@@ -267,7 +258,7 @@ export class Game extends Scene {
             this.bakeTerrainTexture(worldWidth, worldHeight);
         }
 
-        const terrainImage = this.add.image(
+        this.add.image(
             worldWidth / 2,
             worldHeight / 2,
             this.terrainTextureKey
@@ -277,7 +268,9 @@ export class Game extends Scene {
         this.overlays = new MapOverlays(this);
         this.regionDebug = new RegionDebugRenderer(this, this.hexSize);
         this.settlementControl = new SettlementControlRegistry(world.locations);
-        this.suppliesEconomy = new SuppliesEconomy(world.locations);
+        this.suppliesEconomy = new SuppliesEconomy(world.locations, {
+            initialPlayerSupplies: this.seedSuppliesForRestore()
+        });
         this.settlementRenderer = new SettlementRenderer(
             this,
             this.hexSize,
@@ -315,17 +308,8 @@ export class Game extends Scene {
                 }
             }
         );
+        this.syncVisibilityFromRuntime();
         this.refreshVisibility();
-        this.mapRenderables = [
-            terrainImage,
-            ...this.worldRoutes.getRenderables(),
-            ...this.regionDebug.getRenderables(),
-            ...this.overlays.getRenderables(),
-            ...this.settlementRenderer.getRenderables(),
-            this.armyView.container,
-            this.rivalView.container,
-            ...this.fogOfWar.getRenderables()
-        ];
 
         const terrainCounts: Record<string, number> = {};
 
@@ -844,7 +828,7 @@ export class Game extends Scene {
     }
 
     private createHud() {
-        this.hud = new Hud(this, {
+        const callbacks: HudCallbacks = {
             onBattleStance: (id, stance) => this.resolveEncounter(id, stance),
             onRematch: () => this.continueAfterChapter(),
             onEndTurn: () => this.handleEndTurn(),
@@ -856,84 +840,90 @@ export class Game extends Scene {
             onClaimSettlement: () => this.claimSelectedSettlement(),
             onSelectRecruitmentUnit: unitType =>
                 this.selectRecruitmentUnit(unitType),
-            onConfirmRecruitment: () => this.confirmRecruitment()
-        });
+            onConfirmRecruitment: () => this.confirmRecruitment(),
+            onReturnToSettlement: this.runtime ? () => this.returnToSettlement() : undefined,
+            onReturnToRegion: this.runtime ? () => this.returnToRegion() : undefined
+        };
+        this.hud = new WarfareHud(callbacks);
         this.refreshHud();
     }
 
-    private createUiCamera() {
-        this.uiCamera = this.cameras.add(
-            0,
-            0,
-            UI_LAYOUT.width,
-            UI_LAYOUT.height
+    private seedSuppliesForRestore(): number {
+        if (!this.runtime) return 0;
+        const actions = this.save?.data.actions ?? this.runtime.state.warfare.actions;
+        if (actions.length === 0) {
+            return this.runtime.state.economy.supplies;
+        }
+        const provisioned = this.runtime.state.economy.ledger.reduce(
+            (sum, entry) => sum + entry.suppliesGained,
+            0
         );
-        this.uiCamera.setName('ui');
-        this.uiCamera.setScroll(0, 0);
-        this.uiCamera.setZoom(1);
-        this.uiCamera.ignore(this.mapRenderables);
-        this.cameras.main.ignore(this.hud.getRenderables());
-        this.applyResponsiveViewport();
+        const spentInActions = actions.reduce(
+            (sum, action) => sum + (action.kind === 'recruit' ? UNIT_ARCHETYPES[action.unit].cost : 0),
+            0
+        );
+        return Math.max(provisioned, this.runtime.state.economy.supplies + spentInActions);
     }
 
-    private applyResponsiveViewport() {
-        const width = this.scale?.width || UI_LAYOUT.width;
-        const height = this.scale?.height || UI_LAYOUT.height;
-        const scale = Math.min(width / UI_LAYOUT.width, height / UI_LAYOUT.height);
-        const scaledW = Math.round(UI_LAYOUT.width * scale);
-        const scaledH = Math.round(UI_LAYOUT.height * scale);
-        const offsetX = Math.floor((width - scaledW) / 2);
-        const offsetY = Math.floor((height - scaledH) / 2);
-
-        this.uiScale = scale;
-        this.uiOffsetX = offsetX;
-        this.uiOffsetY = offsetY;
-
-        if (this.uiCamera) {
-            this.uiCamera.setViewport(offsetX, offsetY, scaledW, scaledH);
-            this.uiCamera.setZoom(scale);
-            this.uiCamera.centerOn(UI_LAYOUT.width / 2, UI_LAYOUT.height / 2);
+    private syncVisibilityFromRuntime(): void {
+        if (!this.runtime || !this.armyVisibility) return;
+        const coords = this.runtime.state.knowledge.discoveredHexes
+            .map(key => {
+                const [col, row] = key.split(',').map(Number);
+                return { col, row };
+            })
+            .filter(coord => Number.isInteger(coord.col) && Number.isInteger(coord.row));
+        if (coords.length > 0) {
+            this.armyVisibility.visibility.applyObservation(coords);
         }
-
-        if (this.cameras?.main) {
-            this.cameras.main.setViewport(
-                offsetX + Math.round(MAP_VIEWPORT.x * scale),
-                offsetY + Math.round(MAP_VIEWPORT.y * scale),
-                Math.round(MAP_VIEWPORT.width * scale),
-                Math.round(MAP_VIEWPORT.height * scale)
+        if (this.runtime.state.knowledge.discoveredSites.length > 0) {
+            this.armyVisibility.visibility.recordSettlementIds(
+                this.runtime.state.knowledge.discoveredSites
             );
         }
     }
 
-    private toUiPoint(x: number, y: number): { x: number; y: number } {
-        return {
-            x: (x - this.uiOffsetX) / this.uiScale,
-            y: (y - this.uiOffsetY) / this.uiScale
-        };
+    private syncSettlementControlFromRuntime(): void {
+        if (!this.runtime || !this.settlementControl) return;
+        for (const record of Object.values(this.runtime.state.settlements)) {
+            if (record.controller !== null) {
+                this.settlementControl.restoreController(record.siteId, record.controller);
+            }
+        }
+        this.settlementRenderer?.setControl(this.settlementControl.getControllers());
+    }
+
+    private syncFromRuntime(): void {
+        if (!this.runtime) return;
+        this.suppliesEconomy.setSupplies(this.runtime.state.economy.supplies, 'player');
+        this.syncSettlementControlFromRuntime();
+        this.syncVisibilityFromRuntime();
+    }
+
+    private applyFullViewport() {
+        if (!this.cameras?.main) return;
+        const width = this.scale?.width || window.innerWidth || 1024;
+        const height = this.scale?.height || window.innerHeight || 768;
+        this.cameras.main.setViewport(0, 0, width, height);
     }
 
     private handleResize() {
         if (!this.sys?.isActive()) return;
-        this.applyResponsiveViewport();
+        this.applyFullViewport();
         if (this.worldBounds.width > 0) {
             this.updateArmyMarkerScale();
         }
     }
 
-    private mountRegionReturnButton() {
-        if (!this.runtime) return;
-        const nav = document.createElement('nav');
-        nav.className = 'fd-warfare-nav';
-        nav.setAttribute('aria-label', 'Campaign perspective');
-        const label = document.createElement('span');
-        label.textContent = 'Warfare · Road Charter';
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.textContent = '← Region';
-        btn.onclick = () => this.returnToRegion();
-        nav.append(label, btn);
-        (document.getElementById('app') ?? document.body).append(nav);
-        this.regionReturnButton = nav;
+    private returnToSettlement() {
+        if (!this.runtime || !this.sys.isActive()) return;
+        this.runtime.setPerspective('settlement');
+        this.scene.sleep('Game');
+        if (this.scene.isSleeping('Settlement')) {
+            this.scene.wake('Settlement');
+        } else {
+            this.scene.launch('Settlement');
+        }
     }
 
     private returnToRegion() {
@@ -951,13 +941,14 @@ export class Game extends Scene {
         this.dragging = false;
         this.dragMoved = false;
         this.clearHover();
-        if (this.regionReturnButton) this.regionReturnButton.hidden = true;
+        this.hud?.hide();
     }
 
     private handleWake() {
-        if (this.regionReturnButton) this.regionReturnButton.hidden = false;
-        this.applyResponsiveViewport();
+        this.applyFullViewport();
+        this.syncFromRuntime();
         this.refreshVisibility();
+        this.hud?.show();
         this.refreshHud();
     }
 
@@ -1125,6 +1116,7 @@ export class Game extends Scene {
         if (!this.save) return;
         try {
             this.restoreActions(0);
+            this.syncFromRuntime();
             this.syncRestoredView();
         } catch { this.saveError = 'Incompatible campaign checkpoint or unavailable browser storage. Original save preserved.'; }
     }
@@ -1537,6 +1529,12 @@ export class Game extends Scene {
         }
 
         this.persist({kind:'recruit',unit:result.unitType});
+        this.runtime?.syncWarfareEconomyAndRound(
+            this.roundLifecycle.round,
+            result.remainingSupplies,
+            this.roundLifecycle.lastResolution?.suppliesEarned ??
+                this.runtime.state.economy.lastSuppliesEarned
+        );
         if (site) this.chapter.recordRecruitment(site.id, result.unitType, this.roundLifecycle.round);
         // A successful confirmation consumes the choice. Any further
         // recruitment needs a fresh unit selection, which prevents a
@@ -1599,7 +1597,7 @@ export class Game extends Scene {
     }
 
     private configureCamera(worldWidth: number, worldHeight: number) {
-        this.applyResponsiveViewport();
+        this.applyFullViewport();
         const camera = this.cameras.main;
         const fitZoom = Math.min(
             camera.width / worldWidth,
@@ -1646,10 +1644,9 @@ export class Game extends Scene {
 
     private handlePointerDown(pointer: Phaser.Input.Pointer) {
         if (!this.sys.isActive()) return;
-        const ui = this.toUiPoint(pointer.x, pointer.y);
         if (
             pointer.button !== 0 ||
-            this.hud.isPointerOverUi(ui.x, ui.y)
+            this.hud.isPointerOverUi(pointer.x, pointer.y, pointer.event?.target)
         ) {
             this.dragging = false;
             return;
@@ -1691,9 +1688,8 @@ export class Game extends Scene {
     private refreshHoverFeedback() {
         const pointer = this.input.activePointer;
         if (!pointer) return;
-        const ui = this.toUiPoint(pointer.x, pointer.y);
 
-        if (this.hud.isPointerOverUi(ui.x, ui.y)) {
+        if (this.hud.isPointerOverUi(pointer.x, pointer.y, pointer.event?.target)) {
             return;
         }
 
@@ -1704,8 +1700,7 @@ export class Game extends Scene {
 
     private updateHover(pointer: Phaser.Input.Pointer) {
         if (!this.sys.isActive()) return;
-        const ui = this.toUiPoint(pointer.x, pointer.y);
-        if (this.hud.isPointerOverUi(ui.x, ui.y)) {
+        if (this.hud.isPointerOverUi(pointer.x, pointer.y, pointer.event?.target)) {
             this.clearHover();
             return;
         }
@@ -1957,11 +1952,10 @@ export class Game extends Scene {
         }
 
         this.dragging = false;
-        const ui = this.toUiPoint(pointer.x, pointer.y);
 
         if (
             this.dragMoved ||
-            this.hud.isPointerOverUi(ui.x, ui.y)
+            this.hud.isPointerOverUi(pointer.x, pointer.y, pointer.event?.target)
         ) {
             return;
         }
@@ -2002,8 +1996,7 @@ export class Game extends Scene {
         deltaY: number
     ) {
         if (!this.sys.isActive()) return;
-        const ui = this.toUiPoint(pointer.x, pointer.y);
-        if (this.hud.isPointerOverUi(ui.x, ui.y)) {
+        if (this.hud.isPointerOverUi(pointer.x, pointer.y, pointer.event?.target)) {
             return;
         }
 
@@ -2035,8 +2028,6 @@ export class Game extends Scene {
         this.events.off('wake', this.handleWake, this);
         this.events.off('destroy', this.invalidateScene, this);
         this.scale.off('resize', this.handleResize, this);
-        this.regionReturnButton?.remove();
-        this.regionReturnButton = undefined;
         this.invalidateScene();
         this.armyAnimating = false;
         this.armySelected = false;
@@ -2062,9 +2053,6 @@ export class Game extends Scene {
         this.worldRoutes?.destroy();
         this.armyView?.destroy();
         this.rivalView?.destroy();
-        if (this.uiCamera) {
-            this.cameras.remove(this.uiCamera);
-        }
 
         this.input.off('pointerdown', this.handlePointerDown, this);
         this.input.off('pointerup', this.handlePointerUp, this);

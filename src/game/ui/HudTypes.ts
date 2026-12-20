@@ -15,9 +15,21 @@ import type {
     WorldTile
 } from '../../world/WorldGenerator.ts';
 import type { RegionalKnowledge } from '../../world/RegionalKnowledge.ts';
-import type { BattleHudState, ChapterHudState } from './BattlePanel.ts';
-import type { CharterSiteKnowledge } from '../../world/CharterSession.ts';
+import type { CharterSession, CharterSiteKnowledge } from '../../world/CharterSession.ts';
 import type { BattleStance } from '../../world/Battle.ts';
+
+export type BattleHudState =
+    | { phase: 'march' | 'secure-objective'; message: string }
+    | { phase: 'encounter'; message: string; encounterId: number }
+    | { phase: 'blocked'; message: string }
+    | { phase: 'victory' | 'defeat'; message: string };
+
+export interface ChapterHudState {
+    briefing: ReturnType<CharterSession['briefing']>;
+    reports: ReturnType<CharterSession['reports']>;
+}
+
+export type NoticeTone = 'info' | 'success' | 'warning';
 
 export interface HudWorldSummary {
     round: number;
@@ -145,4 +157,6 @@ export interface HudCallbacks {
     onClaimSettlement: () => void;
     onSelectRecruitmentUnit: (unitType: UnitTypeId) => void;
     onConfirmRecruitment: () => void;
+    onReturnToSettlement?: () => void;
+    onReturnToRegion?: () => void;
 }

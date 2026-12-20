@@ -11,6 +11,12 @@ import { PlayerVisibility } from '../world/Visibility.ts';
 import type { GeneratedWorld, GeographyVersion } from '../world/WorldGenerator.ts';
 import { CampaignStore, type StorageLike } from './CampaignStore.ts';
 import {
+    executeProvisioning,
+    type ProvisioningResult,
+    type ProvisioningSource
+} from './Provisioning.ts';
+import { WorldSimulation, type WorldSimulationOptions } from './WorldSimulation.ts';
+import {
     HOME_COORDINATE,
     HOME_SITE_ID,
     TALLYWOOD_SITE_ID,
@@ -39,8 +45,9 @@ export class CampaignRuntime {
     readonly visibility: PlayerVisibility;
     readonly settlementControl: SettlementControlRegistry;
     readonly economy: SuppliesEconomy;
+    readonly simulation: WorldSimulation;
 
-    constructor(store: CampaignStore) {
+    constructor(store: CampaignStore, simulationOptions?: Omit<WorldSimulationOptions, 'onSettled'>) {
         this.store = store;
         this.world = generateCharterWorld(this.state.world.geographyVersion);
         this.grid = new HexGrid(this.world.width, this.world.height, this.world.tiles);
@@ -50,18 +57,29 @@ export class CampaignRuntime {
         this.economy = new SuppliesEconomy(this.world.locations, {
             initialPlayerSupplies: this.state.economy.supplies
         });
+        this.simulation = new WorldSimulation(this.store, {
+            ...simulationOptions,
+            onSettled: () => this.syncDerivedFromState()
+        });
         this.syncDerivedFromState();
     }
 
-    static fromStorage(storage: StorageLike, key?: string): CampaignRuntime {
-        return new CampaignRuntime(new CampaignStore(storage, key));
+    static fromStorage(
+        storage: StorageLike,
+        key?: string,
+        simulationOptions?: Omit<WorldSimulationOptions, 'onSettled'>
+    ): CampaignRuntime {
+        return new CampaignRuntime(new CampaignStore(storage, key), simulationOptions);
     }
 
     get state(): WorldState {
         return this.store.state;
     }
 
-    /** Rebuilds transient derived visibility from persisted WorldState.knowledge. */
+    /**
+     * Rebuilds transient derived visibility, settlement control, and economy
+     * balances from authoritative persisted WorldState.
+     */
     syncDerivedFromState(): void {
         const coords = this.state.knowledge.discoveredHexes.map(parseHexKey);
         if (coords.length > 0) {
@@ -73,6 +91,11 @@ export class CampaignRuntime {
         if (siteIds.length > 0) {
             this.visibility.recordSettlementIds(siteIds);
         }
+        for (const loc of this.world.locations) {
+            const record = this.state.settlements[loc.id];
+            this.settlementControl.restoreController(loc.id, record?.controller ?? null);
+        }
+        this.economy.setSupplies(this.state.economy.supplies, 'player');
     }
 
     setPerspective(perspective: Perspective): void {
@@ -141,6 +164,19 @@ export class CampaignRuntime {
             }
             s.settlements[siteId] = current;
         });
+        this.settlementControl.restoreController(siteId, controller);
+    }
+
+    /** Packs Alder Clearing surplus into regional Supplies atomically. */
+    packRegionalSupplies(
+        source: ProvisioningSource,
+        transactionId?: string
+    ): ProvisioningResult {
+        const result = executeProvisioning(this.store, { source, transactionId });
+        if (result.status === 'provisioned') {
+            this.syncDerivedFromState();
+        }
+        return result;
     }
 
     /** Records warfare campaign actions atomically into WorldState.warfare. */
@@ -157,6 +193,7 @@ export class CampaignRuntime {
             s.economy.supplies = Math.max(0, supplies);
             s.economy.lastSuppliesEarned = lastSuppliesEarned;
         });
+        this.economy.setSupplies(this.state.economy.supplies, 'player');
     }
 
     startNextWarfareExpedition(): void {

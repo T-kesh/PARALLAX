@@ -61,7 +61,13 @@ const capture = async name => {
     const shot = await send('Page.captureScreenshot', { format: 'png' });
     await writeFile('.screenshots/' + name + '.png', Buffer.from(shot.data, 'base64'));
 };
-const shift = async () => { await button('Review shift'); await button('Finish shift'); };
+const cycleDay = async () => {
+    const beforeDay = await js(saved + '.clock.settlementShift');
+    // Fast-forward the scene-independent WorldSimulation clock near the day
+    // boundary and let Phaser's game-level 'step' loop settle it organically.
+    await js('f.runtime.simulation.clock.setElapsedMs(f.runtime.simulation.clock.cycleMs - 40)');
+    await wait(saved + '.clock.settlementShift > ' + beforeDay);
+};
 const build = async label => { await button('Build'); await button(label); await button('Place'); };
 const attach = async () => {
     const p = await send('Runtime.evaluate', {
@@ -93,6 +99,27 @@ async function run() {
     await attach();
     await capture('founding-arrival');
 
+    // Verify End Turn / Finish Shift and Warfare entry points are retired from active UI
+    const retiredButtons = await js(`[...document.querySelectorAll('button')].map(b=>b.textContent.trim()).filter(t=>/end turn|finish shift|review shift|road charter/i.test(t))`);
+    assert.deepEqual(retiredButtons, [], 'End Turn and Warfare buttons must not appear in Settlement UI');
+
+    // Verify continuous WorldSimulation clock advances on its own without any button press
+    const elapsedStart = await js('f.runtime.simulation.clock.elapsedMs');
+    await sleep(600);
+    const elapsedLater = await js('f.runtime.simulation.clock.elapsedMs');
+    assert.ok(elapsedLater > elapsedStart, `WorldSimulation clock must advance continuously (${elapsedStart} -> ${elapsedLater})`);
+
+    // Verify Ledger panel is observational AND does NOT freeze world time
+    await button('Ledger');
+    await wait("document.querySelector('.fd-sheet h2')?.textContent==='Daily ledger'");
+    const ledgerButtons = await js(`[...document.querySelectorAll('.fd-sheet button')].map(b=>b.textContent.trim()).filter(t=>/finish shift|end turn/i.test(t))`);
+    assert.deepEqual(ledgerButtons, [], 'Daily ledger must not contain a Finish shift or End Turn button');
+    const elapsedInLedgerStart = await js('f.runtime.simulation.clock.elapsedMs');
+    await sleep(500);
+    const elapsedInLedgerEnd = await js('f.runtime.simulation.clock.elapsedMs');
+    assert.ok(elapsedInLedgerEnd > elapsedInLedgerStart, 'Opening Ledger must not freeze WorldClock');
+    await button('×');
+
     const original = await js('({...f.art.player.foot})');
     await key('KeyD', 220);
     assert.notDeepEqual(await js('({...f.art.player.foot})'), original);
@@ -107,10 +134,22 @@ async function run() {
     for (let i = 0; i < 6 && await js("f.target?.id!=='mara'"); i++) await key('Tab');
     await key('KeyE');
     await wait("document.querySelector('.fd-sheet h2')?.textContent==='Mara Vale'");
+    // Individual NPC conversation pause: Mara is engaged & paused, world clock continues
+    await wait("f.runtime.simulation.engagedNpc==='mara'");
+    const maraFootStart = await js("({...f.art.workers.find(w=>w.id==='mara').foot})");
+    const convClockStart = await js('f.runtime.simulation.clock.elapsedMs');
+    await sleep(550);
+    const maraFootEnd = await js("({...f.art.workers.find(w=>w.id==='mara').foot})");
+    const convClockEnd = await js('f.runtime.simulation.clock.elapsedMs');
+    assert.deepEqual(maraFootEnd, maraFootStart, 'Engaged NPC (Mara) must remain paused during conversation');
+    assert.ok(convClockEnd > convClockStart, 'WorldClock must continue running during NPC conversation');
     await button('×');
+    await wait("f.runtime.simulation.engagedNpc===null");
     for (let i = 0; i < 6 && await js("f.target?.panel!=='wagon'"); i++) await key('Tab');
     await key('KeyE');
     await wait("document.querySelector('.fd-sheet h2')?.textContent==='The supply wagon'");
+    await button('Pack 2 regional Supplies');
+    await wait(saved + '.economy.supplies===2 && ' + saved + '.economy.ledger.length===1');
     await button('×');
 
     // Verify entering and cancelling building placement restores immediate WASD movement
@@ -129,7 +168,9 @@ async function run() {
     assert.notDeepEqual(await js('({...f.art.player.foot})'), afterPlacePos, 'Player must move freely after placing a building');
     await approach('(()=>{const b=f.session.state.buildings.find(b=>b.kind==="dwelling");return {x:b.x+2.5,y:b.y+3.5}})()');
     await wait('f.step>=f.path.length');
-    await shift();
+    await cycleDay();
+    // Move clock into Midday (work stage = 2) so carpenter walks to and works on the dwelling
+    await js('f.runtime.simulation.clock.setElapsedMs(Math.floor(f.runtime.simulation.clock.cycleMs * 0.45))');
     await wait('(()=>{const a=f.art.workers[1],b=f.session.state.buildings.find(b=>b.kind==="dwelling");return a.stage===2 && Math.hypot(a.foot.x-b.x-1.5,a.foot.y-b.y-2.5)<0.85 && a.sprite.frame.name>=12})()');
     await capture('founding-carpenter');
 
@@ -138,28 +179,28 @@ async function run() {
     await wait('f.step>=f.path.length && f.nearby.some(t=>t.panel==="building")');
     for (let i = 0; i < 6 && await js('f.target?.panel!=="building"'); i++) await key('Tab');
     await key('KeyE');
-    await button('Help build this shift');
+    await button('Help build today');
     await button('×');
-    await shift();
+    await cycleDay();
     assert.equal(await js(saved + ".homeSettlement.buildings.find(b=>b.kind==='dwelling').level"), 1);
 
     await build('Kitchen garden');
-    await shift();
-    await shift();
+    await cycleDay();
+    await cycleDay();
     const garden = await js(saved + ".homeSettlement.buildings.find(b=>b.kind==='garden').id");
     await button('People');
     await button('Nell Reed');
     await js("document.querySelector('select').value=" + JSON.stringify('staff/' + garden));
     await button('Assign work');
     await button('×');
-    while (await js(saved + '.homeSettlement.meals<20')) await shift();
+    while (await js(saved + '.homeSettlement.meals<20')) await cycleDay();
 
     await approach('({x:14.5,y:11.5})');
     await wait('f.target?.panel==="fire"');
     await key('KeyE');
     await button('Welcome Eda');
     await button('×');
-    await shift();
+    await cycleDay();
     await wait(saved + '.homeSettlement.welcomed');
     const timing = await sample();
 
@@ -169,23 +210,39 @@ async function run() {
     assert.equal(await js('performance.timeOrigin'), initialOrigin, 'Region switch must not reload page');
     assert.equal(await js(saved + '.campaign.activePerspective'), 'region');
 
+    // Verify background simulation continues while SettlementScene is sleeping on Region
+    const regionClockStart = await js('f.runtime.simulation.clock.elapsedMs');
+    const regionDayBefore = await js(saved + '.clock.settlementShift');
+    await sleep(600);
+    const regionClockLater = await js('f.runtime.simulation.clock.elapsedMs');
+    assert.ok(regionClockLater > regionClockStart, 'WorldSimulation must continue while viewing Region map');
+    // Let a full day settle while staying on Region (SettlementScene is sleeping)
+    await js('f.runtime.simulation.clock.setElapsedMs(f.runtime.simulation.clock.cycleMs - 40)');
+    await wait(saved + '.clock.settlementShift === ' + (regionDayBefore + 1));
+    assert.equal(await js('f.sys.isActive()'), false, 'SettlementScene must remain sleeping while day settles on Region');
+
     await button('Survey the Tallywood');
     await wait(saved + '.knowledge.discoveredHexes.length===7');
     await button('Deliver 4 meals');
     await wait(saved + '.homeSettlement.agreement');
     await capture('founding-agreement');
 
-    // Reload directly into Region and verify exact WorldState persistence
+    // Checkpoint sub-day elapsed time and verify reload restores exact day + dayElapsedMs
+    await js('f.runtime.simulation.clock.setElapsedMs(9000); f.runtime.simulation.checkpointClock();');
     const before = await js(saved);
+    assert.equal(before.clock.dayElapsedMs, 9000);
     const navigation = await js('performance.timeOrigin');
     await send('Page.reload');
     await wait('performance.timeOrigin!==' + navigation + ' && !!document.querySelector(".region-view") && !document.querySelector(".region-view").hidden');
-    assert.deepEqual(await js(saved), before);
+    const afterReloadSaved = await js(saved);
+    assert.equal(afterReloadSaved.clock.settlementShift, before.clock.settlementShift);
+    assert.ok(afterReloadSaved.clock.dayElapsedMs >= 9000, 'Reload must restore persisted sub-day dayElapsedMs');
+    assert.equal(afterReloadSaved.homeSettlement.agreement, true);
 
     // Reload-free switch back to Alder Clearing
     const afterReloadOrigin = await js('performance.timeOrigin');
     await button('Return to clearing');
-    await wait("!!document.querySelector('.settlement-view') && !document.querySelector('.settlement-view').hidden && document.querySelector('.settlement-view .fd-goal')?.textContent.includes('Chapter complete')");
+    await wait("!!document.querySelector('.settlement-view') && !document.querySelector('.settlement-view').hidden && document.querySelector('.settlement-view .fd-goal')?.textContent.includes('Alder Clearing is established')");
     assert.equal(await js('performance.timeOrigin'), afterReloadOrigin, 'Settlement return must not reload page');
 
     await send('HeapProfiler.collectGarbage');
@@ -199,18 +256,21 @@ async function run() {
     assert.equal(await js("localStorage.getItem('parallax.charter.campaign.v1')"), null);
     await capture('founding-household');
 
-    // Reload-free transition into Warfare (Game) and back to Region
+    // Verify Warfare is dormant and inaccessible from Region navigation
     await button('Region');
-    await button('Open Broken Road Charter');
-    await wait("!![...document.querySelectorAll('button')].find(b=>b.textContent.includes('Region') && b.getClientRects().length)");
-    assert.equal(await js('performance.timeOrigin'), afterReloadOrigin, 'Warfare transition must not reload page');
-    assert.equal(await js(saved + '.campaign.activePerspective'), 'warfare');
-    await capture('founding-warfare');
-
-    await button('← Region');
     await wait("!!document.querySelector('.region-view') && !document.querySelector('.region-view').hidden");
-    assert.equal(await js('performance.timeOrigin'), afterReloadOrigin, 'Return from Warfare must not reload page');
+    const regionWarfareButtons = await js(`[...document.querySelectorAll('.region-view button')].map(b=>b.textContent.trim()).filter(t=>/road charter|warfare|end turn/i.test(t))`);
+    assert.deepEqual(regionWarfareButtons, [], 'Region UI must not expose Warfare or End Turn controls');
+    await capture('region-dormant-warfare');
+
+    // Verify a legacy save with activePerspective='warfare' resumes safely in Region without losing warfare data
+    await js(`(()=>{const s=${saved};s.campaign.activePerspective='warfare';s.warfare.actions=[{kind:'round'}];localStorage.setItem('parallax.campaign.v2',JSON.stringify(s));})()`);
+    const navBeforeWarfareReload = await js('performance.timeOrigin');
+    await send('Page.reload');
+    await wait('performance.timeOrigin!==' + navBeforeWarfareReload + ' && !!document.querySelector(".region-view") && !document.querySelector(".region-view").hidden');
+    assert.equal(await js(saved + '.warfare.actions.length'), 1, 'Saved warfare history must be preserved across dormant redirect');
     assert.equal(await js(saved + '.homeSettlement.agreement'), true);
+    assert.equal(await js(saved + '.economy.supplies'), 2);
     assert.deepEqual(errors, []);
 
     console.log(JSON.stringify({

@@ -3,12 +3,17 @@ import type { Perspective } from './campaign/WorldState.ts';
 import { startGame } from './game/main.ts';
 import './game/founding/founding.css';
 
-function parseDevPerspectiveOverride(search: URLSearchParams): Perspective | null {
+function parseDevPerspectiveOverride(search: URLSearchParams): 'settlement' | 'region' | null {
     const mode = search.get('mode');
     if (mode === 'settlement' || mode === 'founding') return 'settlement';
     if (mode === 'region') return 'region';
-    if (mode === 'warfare' || mode === 'charter') return 'warfare';
     return null;
+}
+
+function resolveActivePerspective(persisted: Perspective): 'settlement' | 'region' {
+    // Warfare is dormant in the active campaign; saves that last closed in Warfare
+    // resume safely on the Frontier Region map with all saved warfare history intact.
+    return persisted === 'region' || persisted === 'warfare' ? 'region' : 'settlement';
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
@@ -34,7 +39,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const devOverride = parseDevPerspectiveOverride(search);
             // Developer query override opens the requested perspective for testing
             // without overwriting or corrupting the persisted campaign perspective.
-            const initialPerspective = devOverride ?? runtime.state.campaign.activePerspective;
+            const initialPerspective = devOverride ?? resolveActivePerspective(runtime.state.campaign.activePerspective);
             await startGame(parent, runtime, initialPerspective);
         } catch (error) {
             message(error instanceof Error ? error.message : 'Unable to open the saved game.');

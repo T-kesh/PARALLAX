@@ -4,8 +4,12 @@ import { CampaignRuntime } from '../campaign/CampaignRuntime.ts';
 import type { Perspective } from '../campaign/WorldState.ts';
 import { SettlementScene } from './scenes/SettlementScene.ts';
 import { RegionScene } from './scenes/RegionScene.ts';
-import { Game as WarfareScene } from './scenes/Game.ts';
 
+/**
+ * Starts the active frontier campaign (Settlement + Frontier Region).
+ * Warfare (`src/game/scenes/Game.ts`) is intentionally dormant and not mounted
+ * into the active scene graph; see docs/warfare-dormancy.md for reactivation.
+ */
 export async function startGame(
     parent: string,
     runtime: CampaignRuntime,
@@ -15,16 +19,14 @@ export async function startGame(
 
     const settlement = new SettlementScene(runtime);
     const region = new RegionScene(runtime);
-    const warfare = new WarfareScene(runtime);
 
     // Phaser automatically starts only the first scene in the array.
-    const scenes = initialPerspective === 'region'
-        ? [region, settlement, warfare]
-        : initialPerspective === 'warfare'
-            ? [warfare, region, settlement]
-            : [settlement, region, warfare];
+    // Any legacy save with activePerspective === 'warfare' opens safely in Region.
+    const scenes = initialPerspective === 'region' || initialPerspective === 'warfare'
+        ? [region, settlement]
+        : [settlement, region];
 
-    return new PhaserGame({
+    const game = new PhaserGame({
         type: AUTO,
         parent,
         backgroundColor: '#0b1719',
@@ -35,6 +37,29 @@ export async function startGame(
         },
         scene: scenes
     });
+
+    // Single authoritative simulation tick at the game level — continues
+    // regardless of whether SettlementScene or RegionScene is active/sleeping.
+    const onStep = (_time: number, delta: number) => {
+        runtime.simulation.step(delta);
+    };
+    const onPageHide = () => runtime.simulation.checkpointClock();
+    const onVisibilityChange = () => {
+        if (document.visibilityState === 'hidden') {
+            runtime.simulation.checkpointClock();
+        }
+    };
+    game.events.on('step', onStep);
+    window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    game.events.once('destroy', () => {
+        game.events.off('step', onStep);
+        window.removeEventListener('pagehide', onPageHide);
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+        runtime.simulation.checkpointClock();
+    });
+
+    return game;
 }
 
 export default startGame;
