@@ -1,6 +1,6 @@
 import * as Phaser from 'phaser';
 import type { AtmosphereState } from '../../atmosphere/LocalAtmosphere.ts';
-import { BERRIES, BEDS, centre, door, FIXED, occupancy, project, route, size, TREES, walkable, WOOD, type Building, type Point } from '../../founding/Clearing.ts';
+import { BERRIES, BEDS, centre, door, FIXED, occupancy, project, route, size, TREES, WOODLAND_PROPS, walkable, WOOD, type Building, type Point } from '../../founding/Clearing.ts';
 import { scheduledStageForResident } from '../../founding/NpcSchedule.ts';
 import {
     PROTAGONIST_SPEC,
@@ -9,6 +9,8 @@ import {
     type ProtagonistAction
 } from '../../founding/Protagonist.ts';
 import { busy, effort, PEOPLE, routine, type FoundingState } from '../../founding/SettlementSession.ts';
+import { buildingPlacement, skyLight, type SceneryKind } from '../../founding/Scenery.ts';
+import { ActorShadow, CanvasLightMap, GroundedProp, prepareShadowAtlas } from './GroundLighting.ts';
 
 const base = import.meta.env.BASE_URL + 'founding/';
 const texture = (id:string) => 'founding-' + id;
@@ -28,10 +30,8 @@ export function loadClearing(scene: Phaser.Scene) {
 export function unloadClearing(scene: Phaser.Scene) {
     for(const key of scene.textures.getTextureKeys().filter(k=>k.startsWith('founding-')))scene.textures.remove(key);
 }
-type Actor = {id:string; foot:Point; sprite:Phaser.GameObjects.Image; shade:Phaser.GameObjects.Ellipse; column:number; sheet:string;
+type Actor = {id:string; foot:Point; sprite:Phaser.GameObjects.Image; shade:ActorShadow; column:number; sheet:string;
     route:Point[]; index:number; stage:number; job:string; goal:string; elapsed:number; back:boolean; left:boolean; frame:number; facing?:FacingDirection};
-type Prop = {image:Phaser.GameObjects.Image; baseY:number; width:number; height:number; top?:Phaser.GameObjects.Image};
-type ShadowSprite = {image:Phaser.GameObjects.Image; baseX:number};
 type GlowEmitter = {
     sprite: Phaser.GameObjects.Image;
     baseAlpha: number;
@@ -55,35 +55,28 @@ export class ClearingView {
     player: Actor;
     workers: Actor[]=[];
     private groundTiles: Phaser.GameObjects.Image[]=[];
-    private props: Prop[]=[];
+    private props: GroundedProp[]=[];
     private structures: Phaser.GameObjects.GameObject[]=[];
-    private structureShadows: ShadowSprite[]=[];
-    private staticProps: Prop[]=[];
-    private staticShadows: ShadowSprite[]=[];
+    private staticProps: GroundedProp[]=[];
+    private readonly canvasLight?: CanvasLightMap;
+    private sunlight = skyLight({shadowAlpha: 0.8, shadowOffsetX: 4});
+    private fire?: Point;
     private hearthLights: GlowEmitter[]=[];
-    private windowLights: GlowEmitter[]=[];
+    private windowLights: (GlowEmitter & { building: Phaser.GameObjects.Image })[]=[];
     private mossGlows: GlowEmitter[]=[];
     private moonlightGlows: Phaser.GameObjects.Image[]=[];
     private fireflies: Firefly[]=[];
     private layout='';
     private selected: Phaser.GameObjects.Graphics;
-    private shadowTexture: string;
     private glowTexture: string;
     private atmosphere?: AtmosphereState;
     constructor(private scene: Phaser.Scene, s:FoundingState) {
+        prepareShadowAtlas(scene);
+        if (scene.game.renderer.type === Phaser.CANVAS) this.canvasLight = new CanvasLightMap(scene);
         for(let y=0;y<2;y++)for(let x=0;x<3;x++)
             this.groundTiles.push(
                 scene.add.image(Math.max(0,x*512-3),Math.max(0,y*512-3),texture('ground-'+x+'-'+y)).setOrigin(0).setDepth(-100)
             );
-        this.shadowTexture=texture('shadow');
-        if (!scene.textures.exists(this.shadowTexture)) {
-            const shade=scene.textures.createCanvas(this.shadowTexture,128,64)!;
-            const ctx=shade.context;
-            ctx.scale(1,.5);
-            const gradient=ctx.createRadialGradient(64,64,2,64,64,64);
-            gradient.addColorStop(0,'rgba(36,29,12,.64)');gradient.addColorStop(1,'rgba(40,31,15,0)');
-            ctx.fillStyle=gradient;ctx.fillRect(0,0,128,128);shade.refresh();
-        }
         this.glowTexture=texture('glow');
         if (!scene.textures.exists(this.glowTexture)) {
             const glow=scene.textures.createCanvas(this.glowTexture,64,64)!;
@@ -95,21 +88,27 @@ export class ClearingView {
             rad.addColorStop(1,'rgba(255,255,255,0)');
             gctx.fillStyle=rad;gctx.fillRect(0,0,64,64);glow.refresh();
         }
-        this.staticProp('woodland',1,{x:7,y:14},204,160);
-        this.staticProp('woodland',3,centre(FIXED[0]),59,79);
-        for (const [x,y,w] of TREES)
-            this.staticProp('woodland',0,{x,y},w,w*1.14);
+        this.staticProp('tents','woodland',1,{x:7,y:13.5},156,151);
+        this.staticProp('sign','woodland',3,centre(FIXED[0]),59,79);
+        for (const [index, [x,y,w]] of TREES.entries()) {
+            const width = w * (0.91 + 0.11 * Math.sin(index * 4.3));
+            this.staticProp('oak','woodland',0,centre({x,y}),width,w*1.14,index % 3 === 1);
+        }
+        const brush = ['rock','log','fern','stump'] as const;
+        for (const prop of WOODLAND_PROPS) {
+            const anchor = prop.blocks ? centre(prop) : prop;
+            this.staticProp(brush[prop.frame],'woodland-props',prop.frame,anchor,prop.w,prop.w,
+                prop.frame === 2 && prop.x > 15);
+        }
         this.createNaturalNocturnalLights();
         this.player=this.protagonist(s.leader);
         this.selected=scene.add.graphics().setDepth(5);
         this.sync(s);
     }
-    private staticProp(key:string,frame:number,foot:Point,w:number,h:number) {
+    private staticProp(kind:SceneryKind,key:string,frame:number,foot:Point,w:number,h:number,flip=false) {
         const p=project(foot);
-        const shadow=this.scene.add.image(p.x+8,p.y-2,this.shadowTexture).setDisplaySize(w*.95,w*.31).setDepth(1);
-        this.staticShadows.push({image:shadow,baseX:p.x+4});
-        const image=this.scene.add.image(p.x,p.y,texture(key),frame).setOrigin(.5,1).setDisplaySize(w,h).setDepth(p.y);
-        this.staticProps.push({image,baseY:p.y,width:w,height:h});
+        const image=this.scene.add.image(p.x,p.y,texture(key),frame).setDisplaySize(w,h).setFlipX(flip).setDepth(p.y);
+        this.staticProps.push(new GroundedProp(image,kind));
     }
     private createNaturalNocturnalLights() {
         // Subtle moonlight washes filtering broadly through the upper woodland canopy at night.
@@ -122,7 +121,7 @@ export class ClearingView {
                 .setDisplaySize(w, h)
                 .setTint(0x9bc0f5)
                 .setBlendMode(Phaser.BlendModes.SCREEN)
-                .setDepth(1600)
+                .setDepth(2000)
                 .setAlpha(0)
                 .setVisible(false);
             this.moonlightGlows.push(moon);
@@ -197,7 +196,7 @@ export class ClearingView {
             .setOrigin(PROTAGONIST_SPEC.originX, PROTAGONIST_SPEC.originY)
             .setDisplaySize(PROTAGONIST_SPEC.displayWidth, PROTAGONIST_SPEC.displayHeight)
             .setDepth(p.y + 1);
-        const shade = this.scene.add.ellipse(p.x, p.y - 2, 22, 7, 0x302712, 0.32).setDepth(3);
+        const shade = new ActorShadow(sprite);
         return {
             id: 'leader',
             foot: { ...foot },
@@ -221,7 +220,7 @@ export class ClearingView {
         const sheet=look>=4?'neighbours':'people', column=look>=4?look-4:look;
         const p=project(foot);
         const sprite=this.scene.add.image(p.x,p.y,texture(sheet),column).setOrigin(.5,.99).setDisplaySize(id==='leader'?61:57,id==='leader'?71:66).setDepth(p.y+1);
-        const shade=this.scene.add.ellipse(p.x,p.y-2,22,7,0x302712,.32).setDepth(3);
+        const shade = new ActorShadow(sprite);
         return {id,foot:{...foot},sprite,shade,sheet,column,route:[],index:0,stage:1,job:'',goal:'',elapsed:phase,back:false,left:false,frame:column};
     }
     sync(s:FoundingState) {
@@ -231,8 +230,9 @@ export class ClearingView {
             this.layout=key;
             this.structures.forEach(o=>o.destroy());
             this.structures=[];
+            this.props.forEach(prop=>prop.destroy());
             this.props=[];
-            this.structureShadows=[];
+            this.fire=undefined;
             this.hearthLights=[];
             this.windowLights=[];
             s.buildings.forEach(b=>this.building(b));
@@ -255,28 +255,26 @@ export class ClearingView {
         }
     }
     private building(b:Building){
-        const dim=size(b), foot=project({x:b.x+dim.w*.5,y:b.y+dim.h-.12});
         const scaffold=busy(b);
+        const foot=buildingPlacement(b,scaffold);
+        const {w,h,depth}=foot;
         const frame=scaffold?1:({wagon:0,fire:5,dwelling:2,garden:3,yard:4})[b.kind];
         const key=b.kind==='dwelling' && b.level===2?'woodland':'structures';
-        let w=({wagon:171,fire:72,dwelling:171,garden:155,yard:141})[b.kind],h=w*({wagon:.87,fire:1,dwelling:1.04,garden:.68,yard:.85})[b.kind];
-        if(scaffold){w*=.97;h=w*(b.work?1:.79);}
-        const shadow=this.scene.add.image(foot.x+9,foot.y-5,this.shadowTexture).setDepth(2).setDisplaySize(w*1.13,w*.41);
-        this.structureShadows.push({image:shadow,baseX:foot.x+5});
-        const image=this.scene.add.image(foot.x,foot.y,texture(key),frame).setOrigin(.5,.985).setDisplaySize(w,h).setFlipX(b.turned).setDepth(foot.y);
-        const prop:Prop={image,baseY:foot.y,width:w,height:h};
+        const image=this.scene.add.image(foot.x,foot.y,texture(key),frame).setDisplaySize(w,h).setFlipX(b.turned).setDepth(depth);
+        this.props.push(new GroundedProp(image,foot.kind));
         if(b.kind==='fire'){
-            const hearth=this.scene.add.image(foot.x,foot.y-14,this.glowTexture)
+            this.fire=foot;
+            const hearth=this.scene.add.image(foot.x,foot.y,this.glowTexture)
                 .setDisplaySize(230,150)
                 .setTint(0xffa94d)
                 .setBlendMode(Phaser.BlendModes.ADD)
                 .setDepth(4.5)
                 .setAlpha(0.2);
-            const core=this.scene.add.image(foot.x,foot.y-22,this.glowTexture)
+            const core=this.scene.add.image(foot.x,foot.y-5,this.glowTexture)
                 .setDisplaySize(76,66)
                 .setTint(0xffd27d)
                 .setBlendMode(Phaser.BlendModes.ADD)
-                .setDepth(foot.y+1.5)
+                .setDepth(depth+0.5)
                 .setAlpha(0.25);
             this.hearthLights.push(
                 {sprite:hearth,baseAlpha:0.62,baseScaleX:hearth.scaleX,baseScaleY:hearth.scaleY,phase:0,speed:0.0065},
@@ -285,29 +283,26 @@ export class ClearingView {
             this.structures.push(hearth,core);
         }
         if(b.kind==='dwelling'&&!scaffold){
-            image.setCrop(0,125,256,131);
-            prop.top=this.scene.add.image(foot.x,foot.y,texture(key),frame).setOrigin(.5,.985).setDisplaySize(w,h).setFlipX(b.turned).setDepth(foot.y+.1).setCrop(0,0,256,125);
-            this.structures.push(prop.top);
             // Warm interior hearth/lantern glow aligned with the dwelling's windows and doorway.
             const dir = b.turned ? -1 : 1;
-            const lightSpecs: readonly [number, number, number, number, number, number, number][] = [
-                // [offsetX, offsetY, width, height, tint, baseAlpha, depthOffset]
-                [-36 * dir, -52, 42, 36, 0xffcc73, 0.72, 1.2], // left window
-                [40 * dir, -50, 40, 34, 0xffcc73, 0.68, 1.2],  // right window
-                [-12 * dir, -34, 52, 46, 0xffb85c, 0.56, 1.2], // open doorway warmth
-                [-14 * dir, -6, 108, 52, 0xffa84c, 0.34, -foot.y + 4.4] // soft ground spill outside door
-            ];
-            lightSpecs.forEach(([ox, oy, lw, lh, tint, baseAlpha, depthOff], idx) => {
-                const glow = this.scene.add.image(foot.x + ox, foot.y + oy, this.glowTexture)
+            // Light sources in original frame pixels. A loft moves the door and adds a dormer.
+            const lightSpecs = b.level === 2
+                ? [[173, 56, 37, 35], [161, 123, 47, 42], [186, 195, 40, 38], [146, 217, 35, 46], [146, 251, 108, 52]]
+                : [[59, 183, 37, 35], [194, 175, 38, 35], [101, 211, 51, 43], [101, 247, 108, 52]];
+            lightSpecs.forEach(([x, y, lw, lh], idx) => {
+                const spill = idx === lightSpecs.length - 1;
+                const glow = this.scene.add.image(foot.x + dir * (x - 128) * image.scaleX,
+                    foot.y + (y - image.displayOriginY) * image.scaleY, this.glowTexture)
                     .setDisplaySize(lw, lh)
-                    .setTint(tint)
+                    .setTint(spill ? 0xffa84c : 0xffc66e)
                     .setBlendMode(Phaser.BlendModes.ADD)
-                    .setDepth(foot.y + depthOff)
+                    .setDepth(spill ? 4.4 : depth + 0.5)
                     .setAlpha(0)
                     .setVisible(false);
                 this.windowLights.push({
+                    building: image,
                     sprite: glow,
-                    baseAlpha,
+                    baseAlpha: spill ? 0.34 : 0.68,
                     baseScaleX: glow.scaleX,
                     baseScaleY: glow.scaleY,
                     phase: foot.x * 0.01 + idx * 0.85,
@@ -319,7 +314,7 @@ export class ClearingView {
         if(scaffold){
             const total=effort(b);
             const barW=48, barH=6, bx=foot.x-barW/2, by=foot.y-h*0.86;
-            const g=this.scene.add.graphics().setDepth(foot.y+2);
+            const g=this.scene.add.graphics().setDepth(depth+2);
             g.fillStyle(0x142923,0.92).fillRoundedRect(bx-3,by-3,barW+6,barH+6,3);
             g.lineStyle(1,0x978253,0.9).strokeRoundedRect(bx-3,by-3,barW+6,barH+6,3);
             const gap=2, segW=(barW-gap*(total-1))/total;
@@ -332,14 +327,12 @@ export class ClearingView {
             }
             this.structures.push(g);
         }
-        this.props.push(prop);this.structures.push(image,shadow);
     }
     posePlayer(facing: FacingDirection, action: ProtagonistAction, time: number) {
         const a = this.player;
         const p = project(a.foot);
         if (a.sprite.x !== p.x || a.sprite.y !== p.y) {
             a.sprite.setPosition(p.x, p.y).setDepth(p.y + 1);
-            a.shade.setPosition(p.x, p.y - 2);
         }
         const resolved = resolveProtagonistPose(facing, action, time);
         a.facing = resolved.facing;
@@ -350,17 +343,19 @@ export class ClearingView {
             a.sprite.setFrame(resolved.frame);
         }
         a.sprite.setFlipX(resolved.flipX);
+        a.shade.update(p, 22, 7, this.sunlight, this.fire, this.atmosphere?.hearthGlow ?? 0);
     }
     pose(a:Actor,moving:boolean,work:boolean,time:number) {
         const p=project(a.foot);
         if(a.sprite.x!==p.x || a.sprite.y!==p.y){
-            a.sprite.setPosition(p.x,p.y).setDepth(p.y+1);a.shade.setPosition(p.x,p.y-2);
+            a.sprite.setPosition(p.x,p.y).setDepth(p.y+1);
         }
         const stride=Math.floor(time/235)%2;
         const row=work?(moving || Math.floor(time/830)%3!==0?3:0):a.back?2:moving?stride:0;
         const frame=row*(a.sheet==='people'?4:3)+a.column;
         if(frame!==a.frame){a.frame=frame;a.sprite.setFrame(frame);}
         a.sprite.setFlipX(a.back && moving && !work ? Boolean(stride) : a.left);
+        a.shade.update(p, 22, 7, this.sunlight, this.fire, this.atmosphere?.hearthGlow ?? 0);
     }
     reconcileSchedule(s: FoundingState, grid: Uint8Array, dayProgress: number) {
         for (const [i, a] of this.workers.entries()) {
@@ -432,38 +427,31 @@ export class ClearingView {
             const working = a.stage === 2 && !moving && (a.job.startsWith('build/') || a.job.startsWith('staff/') || a.job !== 'stores');
             this.pose(a, moving, working, time + i * 170);
         }
-        const px = this.player.sprite.x, py = this.player.sprite.y;
-        const fade = (p: Prop) => {
-            const overlap = py < p.baseY && py > p.baseY - p.height - 12 && Math.abs(px - p.image.x) < p.width * 0.35;
-            p.image.setAlpha(overlap ? (p.top ? 0.75 : 0.55) : 1); p.top?.setAlpha(overlap ? 0.28 : 1);
-        };
-        this.props.forEach(fade); this.staticProps.forEach(fade);
+        for (const prop of this.props) prop.update(this.player.sprite, ms, time);
+        for (const prop of this.staticProps) prop.update(this.player.sprite, ms, time);
+        this.lightActor(this.player, ms);
+        for (const worker of this.workers) this.lightActor(worker, ms);
         this.animateAtmosphere(time);
+    }
+    private lightActor(actor: Actor, ms: number) {
+        if (!this.atmosphere) return;
+        const { x, depth } = actor.sprite;
+        const inShade = (prop: GroundedProp) => prop.shades(x, depth - 1, this.sunlight);
+        const shade = this.staticProps.some(inShade) || this.props.some(inShade);
+        actor.shade.receiveLight(this.atmosphere.actorTint, shade ? this.sunlight.opacity : 0, ms);
     }
     applyAtmosphere(state: AtmosphereState) {
         this.atmosphere = state;
+        this.canvasLight?.apply(state, this.windowLights, this.fire);
         for (const tile of this.groundTiles) {
             tile.setTint(state.groundTint);
         }
-        for (const prop of this.staticProps) {
-            prop.image.setTint(state.foliageTint);
-        }
-        for (const prop of this.props) {
-            prop.image.setTint(state.structureTint);
-            prop.top?.setTint(state.structureTint);
-        }
-        const actorShadowAlpha = Math.max(0.16, Math.min(0.42, 0.32 * (state.shadowAlpha / 0.8)));
+        this.sunlight = skyLight(state);
+        for (const prop of this.staticProps) prop.light(state, state.foliageTint);
+        for (const prop of this.props) prop.light(state, state.structureTint);
         this.player.sprite.setTint(state.actorTint);
-        this.player.shade.setAlpha(actorShadowAlpha);
         for (const worker of this.workers) {
             worker.sprite.setTint(state.actorTint);
-            worker.shade.setAlpha(actorShadowAlpha);
-        }
-        for (const s of this.staticShadows) {
-            s.image.setAlpha(state.shadowAlpha).setX(s.baseX + state.shadowOffsetX);
-        }
-        for (const s of this.structureShadows) {
-            s.image.setAlpha(state.shadowAlpha).setX(s.baseX + state.shadowOffsetX);
         }
         const showMoon = state.moonlightAlpha > 0.005;
         for (const moon of this.moonlightGlows) {
@@ -473,7 +461,7 @@ export class ClearingView {
         for (const win of this.windowLights) {
             win.sprite.setVisible(showWindows);
             if (showWindows) {
-                win.sprite.setAlpha(win.baseAlpha * state.windowGlow);
+                win.sprite.setAlpha(win.baseAlpha * state.windowGlow * win.building.alpha);
             }
         }
         const showBio = state.bioluminescence > 0.01;
@@ -500,7 +488,7 @@ export class ClearingView {
         if (state.windowGlow > 0.01) {
             for (const w of this.windowLights) {
                 const pulse = 0.94 + 0.06 * Math.sin(time * w.speed + w.phase);
-                w.sprite.setAlpha(w.baseAlpha * state.windowGlow * pulse);
+                w.sprite.setAlpha(w.baseAlpha * state.windowGlow * pulse * w.building.alpha);
             }
         }
 

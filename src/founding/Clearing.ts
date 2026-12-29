@@ -34,6 +34,43 @@ export function door(b: Building): Point {
 }
 export const centre = (p: Point) => ({ x: Math.floor(p.x) + 0.5, y: Math.floor(p.y) + 0.5 });
 export const cellId = (x: number, y: number) => Math.floor(x) + WIDTH * Math.floor(y);
+export const WORLD_WIDTH = 1536, WORLD_HEIGHT = 1024;
+export const WOODLAND_PROPS: readonly (Point & {
+    frame: 0 | 1 | 2 | 3; w: number; blocks: boolean;
+})[] = [];
+
+// The grid reserves a trunk or boulder cell. Only hard bases extend the
+// collision boundary beyond the reserved cell. Measure in the
+// projected ground plane so a long fallen log can lie diagonally across it.
+function solidBase(anchor: Point, rx: number, ry: number, angle = 0, offsetY = 0) {
+    const { x, y } = project(centre(anchor));
+    return { x, y: y + offsetY, cell: cellId(anchor.x, anchor.y),
+        rx, ry, cos: Math.cos(angle), sin: Math.sin(angle) };
+}
+const solidBases = [
+    // The two tents share a row, with the right-hand one pitched farther back.
+    solidBase({x:6,y:13}, 41, 13, -0.16, 5),
+    solidBase({x:7,y:13}, 39, 11, -0.18, -12),
+    ...TREES.map(([x,y,w]) => solidBase({x,y}, w * 0.14, w * 0.07)),
+    ...WOODLAND_PROPS.filter(p => p.blocks && p.frame !== 2).map(p => {
+        if (p.frame === 1) return solidBase(p, p.w * 0.37, p.w * 0.09, -0.45);
+        if (p.frame === 3) return solidBase(p, p.w * 0.33, p.w * 0.15);
+        return solidBase(p, p.w * 0.26, p.w * 0.14, -0.08);
+    })
+];
+
+function clearOfScenery(grid: Uint8Array, x: number, y: number, radius: number) {
+    const p = project({x,y});
+    for (const b of solidBases) {
+        if (grid[b.cell] !== 0) continue;
+        const dx = p.x - b.x, dy = p.y - b.y;
+        if (Math.abs(dx) > b.rx + 49 * radius || Math.abs(dy) > b.rx + 34 * radius) continue;
+        const u = (dx * b.cos + dy * b.sin) / (b.rx + 49 * radius);
+        const v = (dy * b.cos - dx * b.sin) / (b.ry + 34 * radius);
+        if (u * u + v * v < 1) return false;
+    }
+    return true;
+}
 function meadow(x: number, y: number) {
     return x >= 2 && x < WIDTH - 2 && y >= 3 && y < HEIGHT - 2 &&
         !(x < 5 && y < 6) && !(x > 21 && y > 15);
@@ -58,7 +95,8 @@ export function canStand(grid: Uint8Array, x: number, y: number, radius = PLAYER
     return walkable(grid, x - radius, y - radius) &&
         walkable(grid, x + radius, y - radius) &&
         walkable(grid, x - radius, y + radius) &&
-        walkable(grid, x + radius, y + radius);
+        walkable(grid, x + radius, y + radius) &&
+        clearOfScenery(grid, x, y, radius);
 }
 
 /**
