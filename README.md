@@ -4,8 +4,6 @@ PARALLAX begins at Alder Clearing. Lead four settlers, establish a working
 household and supply the neighbouring council at Tallywood. Its road commission
 opens the existing strategic expedition, the Broken Road Charter.
 
-![Oren carries timber to the first dwelling at Alder Clearing](docs/founding-worksite.jpg)
-
 ## Founding Alder Clearing
 
 A fresh visit opens the settlement. An existing Marshal save offers both
