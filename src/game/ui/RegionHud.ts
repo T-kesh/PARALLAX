@@ -79,7 +79,7 @@ export class RegionHud {
         const brand = el('div', '', 'fd-brand');
         brand.append(el('i', '', 'fd-mark'), el('strong', 'PARALLAX'), el('span', 'FRONTIER REGION'));
         const switcher = el('nav', '', 'fd-perspectives');
-        switcher.setAttribute('aria-label', 'Campaign perspective');
+        switcher.setAttribute('aria-label', 'World perspective');
         const homeTab = action('Settlement', () => this.cmd.onReturnToSettlement());
         const regionTab = action('Frontier Region', () => { }, 'is-active');
         regionTab.setAttribute('aria-current', 'page');

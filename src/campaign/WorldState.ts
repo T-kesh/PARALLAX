@@ -1,12 +1,22 @@
 import {
+    AWAKENING_START,
     DEFINITIONS,
     occupancy,
     placementProblem,
-    START,
     walkable,
     type Building,
     type Point
 } from '../founding/Clearing.ts';
+import {
+    createInitialConstructionIntroState,
+    isValidConstructionIntroState,
+    type ConstructionIntroState
+} from '../founding/ConstructionIntro.ts';
+import {
+    createInitialOpeningState,
+    isValidOpeningState,
+    type OpeningState
+} from '../founding/Opening.ts';
 import type { HexCoordinate } from '../world/HexGrid.ts';
 import type { FactionId } from '../world/SettlementControl.ts';
 import type { UnitTypeId } from '../world/UnitArchetypes.ts';
@@ -71,6 +81,8 @@ export interface HomeSettlementState {
     agreement: boolean;
     delivered: number;
     completedShift: number | null;
+    opening: OpeningState;
+    construction: ConstructionIntroState;
 }
 
 export interface RegionalSettlementState {
@@ -183,12 +195,14 @@ export function createInitialWorldState(): WorldState {
                 { id: 'nell', job: 'forage' },
                 { id: 'ives', job: 'forage' }
             ],
-            leader: { ...START },
+            leader: { ...AWAKENING_START },
             welcomed: false,
             invite: false,
             agreement: false,
             delivered: 0,
-            completedShift: null
+            completedShift: null,
+            opening: createInitialOpeningState(),
+            construction: createInitialConstructionIntroState()
         },
         settlements: {
             [HOME_SITE_ID]: {
@@ -346,6 +360,12 @@ export function validateWorldState(state: unknown): asserts state is WorldState 
     }
     if (h.completedShift !== null && (!isNonNegativeInt(h.completedShift) || h.completedShift < 1)) {
         fail('invalid completedShift.');
+    }
+    if (!isValidOpeningState(h.opening)) {
+        fail('invalid opening state.');
+    }
+    if (!isValidConstructionIntroState(h.construction)) {
+        fail('invalid construction intro state.');
     }
     if (!Array.isArray(h.buildings) || h.buildings.length < 2) fail('missing core settlement buildings.');
 

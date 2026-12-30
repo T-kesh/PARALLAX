@@ -1,37 +1,101 @@
 import * as Phaser from 'phaser';
 import type { AtmosphereState } from '../../atmosphere/LocalAtmosphere.ts';
-import { BERRIES, BEDS, centre, door, FIXED, occupancy, project, route, size, TREES, WOODLAND_PROPS, walkable, WOOD, type Building, type Point } from '../../founding/Clearing.ts';
-import { scheduledStageForResident } from '../../founding/NpcSchedule.ts';
+import { BERRIES, centre, door, ensureClearPosition, FIXED, occupancy, project, size, TREES, WOOD, WOODLAND_PROPS, type Building, type Point } from '../../founding/Clearing.ts';
+import {
+    activityBeatForResident,
+    resolveResidentActivityPlan,
+    scheduledStageForResident
+} from '../../founding/NpcSchedule.ts';
+import { AWAKENING_TIMING, PROTAGONIST_WAKING_SPEC } from '../../founding/Opening.ts';
 import {
     PROTAGONIST_SPEC,
-    resolveProtagonistPose,
     type FacingDirection,
     type ProtagonistAction
 } from '../../founding/Protagonist.ts';
-import { busy, effort, PEOPLE, routine, type FoundingState } from '../../founding/SettlementSession.ts';
+import { busy, effort, PEOPLE, type FoundingState } from '../../founding/SettlementSession.ts';
+import {
+    computeGroundedPostureScale,
+    computeSpriteGroundPlacement,
+    DEDICATED_SETTLER_SHEETS,
+    resolveDedicatedSettlerLocomotionPose,
+    resolveProtagonistLocomotionPose,
+    resolveSettlerLocomotionPose,
+    SETTLER_WORK_RELEASE_MS,
+    SETTLER_WORK_SETTLE_MS,
+    type DedicatedSettlerSheetSpec
+} from '../../movement/CharacterAnimation.ts';
+import {
+    assignLocomotionPath,
+    createLocomotionState,
+    faceLocomotionToward,
+    setLocomotionFacing,
+    SETTLER_MOVEMENT_CONFIG,
+    stepCharacterMotor,
+    teleportLocomotion,
+    type CharacterLocomotionState,
+    type MovementIntent,
+    type PeerBody
+} from '../../movement/CharacterMotor.ts';
+import { findPath } from '../../movement/Navigation.ts';
 import { buildingPlacement, skyLight, type SceneryKind } from '../../founding/Scenery.ts';
 import { ActorShadow, CanvasLightMap, GroundedProp, prepareShadowAtlas } from './GroundLighting.ts';
 
 const base = import.meta.env.BASE_URL + 'founding/';
 const texture = (id:string) => 'founding-' + id;
 export function loadClearing(scene: Phaser.Scene) {
-    for(let y=0;y<2;y++)for(let x=0;x<3;x++){
+    for(let y=0;y<3;y++)for(let x=0;x<3;x++){
         const key='ground-'+x+'-'+y; scene.load.image(texture(key),base+key+'.jpg');
     }
     scene.load.spritesheet(texture(PROTAGONIST_SPEC.assetKey), base + PROTAGONIST_SPEC.assetKey + '.png', {
         frameWidth: PROTAGONIST_SPEC.frameWidth,
         frameHeight: PROTAGONIST_SPEC.frameHeight
     });
-    for(const key of ['structures','woodland','people','neighbours']){
+    scene.load.spritesheet(texture(PROTAGONIST_WAKING_SPEC.assetKey), base + PROTAGONIST_WAKING_SPEC.assetKey + '.png', {
+        frameWidth: PROTAGONIST_WAKING_SPEC.frameWidth,
+        frameHeight: PROTAGONIST_WAKING_SPEC.frameHeight
+    });
+    for(const key of ['structures','woodland','woodland-props','people','neighbours']){
         const actor=key==='people'||key==='neighbours';
         scene.load.spritesheet(texture(key),base+key+'.png',{frameWidth:actor?96:256,frameHeight:actor?112:256});
+    }
+    for (const spec of Object.values(DEDICATED_SETTLER_SHEETS)) {
+        scene.load.spritesheet(texture(spec.assetKey), base + spec.assetKey + '.png', {
+            frameWidth: spec.frameWidth,
+            frameHeight: spec.frameHeight
+        });
     }
 }
 export function unloadClearing(scene: Phaser.Scene) {
     for(const key of scene.textures.getTextureKeys().filter(k=>k.startsWith('founding-')))scene.textures.remove(key);
 }
-type Actor = {id:string; foot:Point; sprite:Phaser.GameObjects.Image; shade:ActorShadow; column:number; sheet:string;
-    route:Point[]; index:number; stage:number; job:string; goal:string; elapsed:number; back:boolean; left:boolean; frame:number; facing?:FacingDirection};
+type Actor = {
+    id: string;
+    motor: CharacterLocomotionState;
+    foot: Point;
+    sprite: Phaser.GameObjects.Image;
+    shade: ActorShadow;
+    column: number;
+    sheet: string;
+    dedicatedSpec?: DedicatedSettlerSheetSpec;
+    arrivedIdleMs: number;
+    leavingWorkMs: number;
+    inWorkPose: boolean;
+    lastDirRow: number;
+    activity: string;
+    approachActive: boolean;
+    stage: number;
+    beat: number;
+    job: string;
+    goal: string;
+    goalDest?: Point;
+    goalAnchor?: Point;
+    activeWork: boolean;
+    elapsed: number;
+    back: boolean;
+    left: boolean;
+    frame: number;
+    facing: FacingDirection;
+};
 type GlowEmitter = {
     sprite: Phaser.GameObjects.Image;
     baseAlpha: number;
@@ -53,6 +117,7 @@ type Firefly = {
 };
 export class ClearingView {
     player: Actor;
+    playerAnchor: Phaser.GameObjects.Zone;
     workers: Actor[]=[];
     private groundTiles: Phaser.GameObjects.Image[]=[];
     private props: GroundedProp[]=[];
@@ -70,10 +135,10 @@ export class ClearingView {
     private selected: Phaser.GameObjects.Graphics;
     private glowTexture: string;
     private atmosphere?: AtmosphereState;
-    constructor(private scene: Phaser.Scene, s:FoundingState) {
+    constructor(private scene: Phaser.Scene, s:FoundingState, initialDayProgress = 0) {
         prepareShadowAtlas(scene);
         if (scene.game.renderer.type === Phaser.CANVAS) this.canvasLight = new CanvasLightMap(scene);
-        for(let y=0;y<2;y++)for(let x=0;x<3;x++)
+        for(let y=0;y<3;y++)for(let x=0;x<3;x++)
             this.groundTiles.push(
                 scene.add.image(Math.max(0,x*512-3),Math.max(0,y*512-3),texture('ground-'+x+'-'+y)).setOrigin(0).setDepth(-100)
             );
@@ -102,8 +167,10 @@ export class ClearingView {
         }
         this.createNaturalNocturnalLights();
         this.player=this.protagonist(s.leader);
+        const startPos = project(s.leader);
+        this.playerAnchor = scene.add.zone(startPos.x, startPos.y, 1, 1);
         this.selected=scene.add.graphics().setDepth(5);
-        this.sync(s);
+        this.sync(s, initialDayProgress);
     }
     private staticProp(kind:SceneryKind,key:string,frame:number,foot:Point,w:number,h:number,flip=false) {
         const p=project(foot);
@@ -111,10 +178,11 @@ export class ClearingView {
         this.staticProps.push(new GroundedProp(image,kind));
     }
     private createNaturalNocturnalLights() {
-        // Subtle moonlight washes filtering broadly through the upper woodland canopy at night.
+        // Subtle moonlight washes filtering broadly through the woodland canopy at night.
         const moonSpots: readonly [number, number, number, number][] = [
             [490, 260, 1080, 680],
-            [1110, 350, 1120, 720]
+            [1110, 350, 1120, 720],
+            [670, 1480, 1120, 760]
         ];
         for (const [x, y, w, h] of moonSpots) {
             const moon = this.scene.add.image(x, y, this.glowTexture)
@@ -137,7 +205,13 @@ export class ClearingView {
             [{ x: TREES[5][0] + 0.7, y: TREES[5][1] - 0.35 }, 38, 0x82f0be],
             [{ x: TREES[6][0] - 0.65, y: TREES[6][1] - 0.4 }, 34, 0x76e8cf],
             [{ x: WOOD.x - 0.6, y: WOOD.y - 0.5 }, 32, 0x8ef5b8],
-            [{ x: BERRIES.x + 0.8, y: BERRIES.y - 0.4 }, 32, 0x7ef2c8]
+            [{ x: BERRIES.x + 0.8, y: BERRIES.y - 0.4 }, 32, 0x7ef2c8],
+            [{ x: TREES[7][0] + 0.7, y: TREES[7][1] - 0.2 }, 36, 0x7ef2c8],
+            [{ x: TREES[8][0] - 0.7, y: TREES[8][1] - 0.2 }, 36, 0x82f0be],
+            [{ x: 14.3, y: 48.2 }, 38, 0x7ef2c8],
+            [{ x: 20.4, y: 49.8 }, 34, 0x8ef5b8],
+            [{ x: 19.3, y: 40.9 }, 30, 0x76e8cf],
+            [{ x: 9.2, y: 36.0 }, 34, 0x82f0be]
         ];
         mossAnchors.forEach(([pt, sizePx, tint], idx) => {
             const p = project(pt);
@@ -165,7 +239,9 @@ export class ClearingView {
             { x: 16.4, y: 16.8 }, { x: 20.6, y: 16.5 }, { x: 22.1, y: 13.8 },
             { x: 21.8, y: 10.2 }, { x: 20.4, y: 7.4 }, { x: 18.2, y: 4.8 },
             { x: 14.5, y: 4.6 }, { x: 9.6, y: 4.9 }, { x: 17.6, y: 11.4 },
-            { x: 8.6, y: 11.2 }
+            { x: 8.6, y: 11.2 },
+            { x: 16.5, y: 46.8 }, { x: 20.6, y: 47.4 }, { x: 18.2, y: 42.4 },
+            { x: 15.8, y: 36.2 }, { x: 11.8, y: 31.2 }, { x: 12.2, y: 24.4 }
         ];
         fireflySeeds.forEach((pt, idx) => {
             const p = project(pt);
@@ -191,40 +267,80 @@ export class ClearingView {
         });
     }
     private protagonist(foot: Point): Actor {
-        const p = project(foot);
-        const sprite = this.scene.add.image(p.x, p.y, texture(PROTAGONIST_SPEC.assetKey), 0)
+        const motor = createLocomotionState(foot, 'S');
+        const place = computeSpriteGroundPlacement(motor.foot, 0, 22, 7);
+        const sprite = this.scene.add.image(place.x, place.spriteY, texture(PROTAGONIST_SPEC.assetKey), 0)
             .setOrigin(PROTAGONIST_SPEC.originX, PROTAGONIST_SPEC.originY)
             .setDisplaySize(PROTAGONIST_SPEC.displayWidth, PROTAGONIST_SPEC.displayHeight)
-            .setDepth(p.y + 1);
+            .setDepth(place.depth);
         const shade = new ActorShadow(sprite);
-        return {
+        const actor: Actor = {
             id: 'leader',
-            foot: { ...foot },
+            motor,
+            get foot() { return motor.foot; },
+            set foot(next: Point) { motor.foot = { x: next.x, y: next.y }; },
             sprite,
             shade,
             sheet: PROTAGONIST_SPEC.assetKey,
             column: 0,
-            route: [],
-            index: 0,
-            stage: 1,
+            arrivedIdleMs: 0,
+            leavingWorkMs: 0,
+            inWorkPose: false,
+            lastDirRow: 0,
+            activity: '',
+            approachActive: false,
+            stage: 0,
+            beat: 0,
             job: '',
             goal: '',
+            activeWork: false,
             elapsed: 0,
             back: false,
             left: false,
             frame: 0,
             facing: 'S'
         };
+        return actor;
     }
     private actor(id:string,look:number,foot:Point,phase:number):Actor {
-        const sheet=look>=4?'neighbours':'people', column=look>=4?look-4:look;
-        const p=project(foot);
-        const sprite=this.scene.add.image(p.x,p.y,texture(sheet),column).setOrigin(.5,.99).setDisplaySize(id==='leader'?61:57,id==='leader'?71:66).setDepth(p.y+1);
+        const dedicatedSpec = DEDICATED_SETTLER_SHEETS[id];
+        const sheet = dedicatedSpec ? dedicatedSpec.assetKey : (look >= 4 ? 'neighbours' : 'people');
+        const column = dedicatedSpec ? 0 : (look >= 4 ? look - 4 : look);
+        const motor = createLocomotionState(foot, 'S');
+        const place = computeSpriteGroundPlacement(motor.foot, 0, 22, 7);
+        const sprite=this.scene.add.image(place.x,place.spriteY,texture(sheet),column).setOrigin(.5,.99).setDisplaySize(id==='leader'?61:57,id==='leader'?71:66).setDepth(place.depth);
         const shade = new ActorShadow(sprite);
-        return {id,foot:{...foot},sprite,shade,sheet,column,route:[],index:0,stage:1,job:'',goal:'',elapsed:phase,back:false,left:false,frame:column};
+        const actor: Actor = {
+            id,
+            motor,
+            get foot() { return motor.foot; },
+            set foot(next: Point) { motor.foot = { x: next.x, y: next.y }; },
+            sprite,
+            shade,
+            sheet,
+            dedicatedSpec,
+            arrivedIdleMs: 0,
+            leavingWorkMs: 0,
+            inWorkPose: false,
+            lastDirRow: 0,
+            activity: '',
+            approachActive: false,
+            column,
+            stage: 0,
+            beat: 0,
+            job: '',
+            goal: '',
+            activeWork: false,
+            elapsed: phase,
+            back: false,
+            left: false,
+            frame: column,
+            facing: 'S'
+        };
+        return actor;
     }
-    sync(s:FoundingState) {
-        const key=s.buildings.map(b=>[b.id,b.work,b.level,b.reserved,b.turned,Number(b.helped)].join(':')).join(',');
+    sync(s:FoundingState, dayProgress = 0) {
+        const key=s.buildings.map(b=>[b.id,b.kind,b.x,b.y,b.work,b.level,b.reserved,b.turned,Number(b.helped)].join(':')).join(',');
         const changed=key!==this.layout;
         if(changed){
             this.layout=key;
@@ -238,16 +354,41 @@ export class ClearingView {
             s.buildings.forEach(b=>this.building(b));
         }
         const restoring=this.workers.length===0;
+        const grid=occupancy(s.buildings);
         for(const [i,r] of s.residents.entries()){
             let a=this.workers[i];
             if(!a){
-                const starts=[door(s.buildings[0]),{x:11,y:12},{x:15,y:12},{x:13,y:8}];
-                const origin=i<4?starts[i]:restoring?routine(s,i,0):{x:2.5,y:11.5};
-                const grid=occupancy(s.buildings);
-                a=this.actor(r.id,i>=4?i+1:PEOPLE[i].look,centre(walkable(grid,origin.x,origin.y)?origin:BEDS),i*.27);this.workers.push(a);
+                const plan = resolveResidentActivityPlan(s, grid, i, dayProgress);
+                const spawnFoot = (!restoring && i >= 4) ? { x: 2.5, y: 11.5 } : plan.destination;
+                a=this.actor(r.id,i>=4?i+1:PEOPLE[i].look,spawnFoot,i*.27);
+                a.stage = plan.stage;
+                a.beat = plan.beat;
+                a.job = r.job;
+                a.activity = plan.activity;
+                a.goalDest = { ...plan.destination };
+                a.goalAnchor = plan.focus;
+                a.activeWork = plan.activeWork;
+                if (!restoring && i >= 4) {
+                    // Newly arrived Fen settlers walk naturally into camp from the west road.
+                    a.goal = '';
+                } else {
+                    a.goal = 'routed';
+                    const visualWork = plan.activeWork || plan.activity === 'check-wagon-crates';
+                    a.arrivedIdleMs = visualWork ? SETTLER_WORK_SETTLE_MS : 0;
+                    faceLocomotionToward(a.motor, plan.focus);
+                    this.applySettlerVisual(a, visualWork, 0);
+                }
+                this.workers.push(a);
+                continue;
+            }
+            if(changed){
+                const cleared = ensureClearPosition(grid, a.foot, SETTLER_MOVEMENT_CONFIG.collisionRadius);
+                if (cleared.x !== a.foot.x || cleared.y !== a.foot.y) {
+                    teleportLocomotion(a.motor, cleared, a.facing);
+                }
             }
             if(changed || a.job!==r.job) a.goal='';
-            if(a.job!==r.job){a.stage=1;a.elapsed=i*.27;}
+            if(a.job!==r.job){a.elapsed=i*.27;}
             a.job=r.job;
         }
         if (this.atmosphere) {
@@ -328,53 +469,148 @@ export class ClearingView {
             this.structures.push(g);
         }
     }
-    posePlayer(facing: FacingDirection, action: ProtagonistAction, time: number) {
+    posePlayerAwakening(phase: 'resting' | 'rising', progress: number, time: number) {
         const a = this.player;
         const p = project(a.foot);
-        if (a.sprite.x !== p.x || a.sprite.y !== p.y) {
-            a.sprite.setPosition(p.x, p.y).setDepth(p.y + 1);
+        const wakingKey = texture(PROTAGONIST_WAKING_SPEC.assetKey);
+
+        if (a.sprite.texture.key !== wakingKey) {
+            a.sprite
+                .setTexture(wakingKey, 0)
+                .setOrigin(PROTAGONIST_WAKING_SPEC.originX, PROTAGONIST_WAKING_SPEC.originY)
+                .setDisplaySize(PROTAGONIST_WAKING_SPEC.displayWidth, PROTAGONIST_WAKING_SPEC.displayHeight)
+                .setFlipX(false);
+            a.frame = 0;
         }
-        const resolved = resolveProtagonistPose(facing, action, time);
+
+        let frame = 0;
+        let shadeW = 54;
+        let shadeH = 14;
+        if (phase === 'resting') {
+            // Frame 0: curled resting on side while first coming to ("Where am I?").
+            // Frame 1: propping up on one palm once conscious ("Where is this place?").
+            const propped = time >= AWAKENING_TIMING.secondThoughtMs;
+            frame = propped ? 1 : 0;
+            shadeW = propped ? 52 : 56;
+            shadeH = propped ? 14 : 13;
+        } else {
+            // Dedicated anatomical rise: propped (1) -> kneeling push-up (2) -> upright stance (3).
+            const t = Math.max(0, Math.min(1, progress));
+            const ease = t * t * (3 - 2 * t);
+            frame = t < 0.18 ? 1 : t < 0.68 ? 2 : 3;
+            shadeW = 52 - 30 * ease;
+            shadeH = 14 - 7 * ease;
+        }
+
+        a.facing = 'SE';
+        a.back = false;
+        a.left = false;
+        a.sprite.setPosition(p.x, p.y).setDepth(p.y + 1);
+        this.playerAnchor.setPosition(p.x, p.y);
+        if (frame !== a.frame) {
+            a.frame = frame;
+            a.sprite.setFrame(frame);
+        }
+        a.shade.update(p, shadeW, shadeH, this.sunlight, this.fire,
+            this.atmosphere?.hearthGlow ?? 0, [0.04, 0.19, 0.55, 1][frame]);
+    }
+    posePlayerFromMotor(actionOverride: Exclude<ProtagonistAction, 'walk'> | null, time: number) {
+        const a = this.player;
+        const standingKey = texture(PROTAGONIST_SPEC.assetKey);
+        if (a.sprite.texture.key !== standingKey) {
+            a.sprite
+                .setTexture(standingKey, 0)
+                .setOrigin(PROTAGONIST_SPEC.originX, PROTAGONIST_SPEC.originY)
+                .setDisplaySize(PROTAGONIST_SPEC.displayWidth, PROTAGONIST_SPEC.displayHeight);
+            a.frame = -1;
+        }
+        const resolved = resolveProtagonistLocomotionPose(a.motor, actionOverride, time);
+        const place = computeSpriteGroundPlacement(a.motor.foot, resolved.bobOffsetPx, 22, 7);
+        a.sprite.setPosition(place.x, place.spriteY).setDepth(place.depth);
+        this.playerAnchor.setPosition(place.x, place.anchorY);
+
         a.facing = resolved.facing;
-        a.back = facing === 'N' || facing === 'NE' || facing === 'NW';
+        a.back = resolved.facing === 'N' || resolved.facing === 'NE' || resolved.facing === 'NW';
         a.left = resolved.flipX;
         if (resolved.frame !== a.frame) {
             a.frame = resolved.frame;
             a.sprite.setFrame(resolved.frame);
         }
         a.sprite.setFlipX(resolved.flipX);
-        a.shade.update(p, 22, 7, this.sunlight, this.fire, this.atmosphere?.hearthGlow ?? 0);
+        a.shade.update(this.playerAnchor, place.shadowWidth, place.shadowHeight, this.sunlight,
+            this.fire, this.atmosphere?.hearthGlow ?? 0);
     }
-    pose(a:Actor,moving:boolean,work:boolean,time:number) {
-        const p=project(a.foot);
-        if(a.sprite.x!==p.x || a.sprite.y!==p.y){
-            a.sprite.setPosition(p.x,p.y).setDepth(p.y+1);
+    posePlayer(facing: FacingDirection, action: ProtagonistAction, time: number) {
+        setLocomotionFacing(this.player.motor, facing);
+        this.posePlayerFromMotor(action === 'walk' ? null : action, time);
+    }
+    private applySettlerVisual(a: Actor, working: boolean, time: number) {
+        const pose = a.dedicatedSpec
+            ? resolveDedicatedSettlerLocomotionPose(a.motor, a.dedicatedSpec, working, time, {
+                arrivedIdleMs: a.arrivedIdleMs,
+                leavingWorkMs: a.leavingWorkMs,
+                previousRow: a.lastDirRow
+            })
+            : resolveSettlerLocomotionPose(
+                a.motor,
+                a.sheet === 'people' ? 4 : 3,
+                a.column,
+                working && a.arrivedIdleMs >= SETTLER_WORK_SETTLE_MS,
+                time,
+                a.left
+            );
+
+        const rowCount = a.dedicatedSpec ? a.dedicatedSpec.columns : (a.sheet === 'people' ? 4 : 3);
+        const poseRow = Math.floor(pose.frame / rowCount);
+        const workRow = a.dedicatedSpec ? a.dedicatedSpec.workRow : 3;
+        const inWorkPose = poseRow === workRow;
+        if (!inWorkPose) {
+            a.lastDirRow = poseRow;
         }
-        const stride=Math.floor(time/235)%2;
-        const row=work?(moving || Math.floor(time/830)%3!==0?3:0):a.back?2:moving?stride:0;
-        const frame=row*(a.sheet==='people'?4:3)+a.column;
-        if(frame!==a.frame){a.frame=frame;a.sprite.setFrame(frame);}
-        a.sprite.setFlipX(a.back && moving && !work ? Boolean(stride) : a.left);
-        a.shade.update(p, 22, 7, this.sunlight, this.fire, this.atmosphere?.hearthGlow ?? 0);
+        a.inWorkPose = inWorkPose;
+
+        const posture = computeGroundedPostureScale(
+            a.motor.moving,
+            inWorkPose,
+            time,
+            a.arrivedIdleMs,
+            a.elapsed * 3200
+        );
+        const baseW = a.id === 'leader' ? 61 : 57;
+        const baseH = a.id === 'leader' ? 71 : 66;
+        const place = computeSpriteGroundPlacement(a.motor.foot, pose.bobOffsetPx, 22, 7);
+        a.sprite
+            .setPosition(place.x, place.spriteY)
+            .setDisplaySize(baseW * posture.scaleX, baseH * posture.scaleY)
+            .setDepth(place.depth);
+        a.facing = pose.facing;
+        a.back = pose.facing === 'N' || pose.facing === 'NE' || pose.facing === 'NW';
+        a.left = pose.flipX;
+        if (pose.frame !== a.frame) {
+            a.frame = pose.frame;
+            a.sprite.setFrame(pose.frame);
+        }
+        a.sprite.setFlipX(pose.flipX);
+        a.shade.update({x: place.x, y: place.anchorY}, place.shadowWidth, place.shadowHeight,
+            this.sunlight, this.fire, this.atmosphere?.hearthGlow ?? 0);
     }
     reconcileSchedule(s: FoundingState, grid: Uint8Array, dayProgress: number) {
         for (const [i, a] of this.workers.entries()) {
-            const targetStage = scheduledStageForResident(dayProgress, i);
-            if (a.stage !== targetStage) {
-                const target = routine(s, i, targetStage);
-                const offset = {
-                    x: target.x + (i % 3 - 1) * 0.25,
-                    y: target.y + (i % 2 - 0.5) * 0.35
-                };
-                const dest = walkable(grid, offset.x, offset.y) ? offset : target;
-                if (walkable(grid, dest.x, dest.y)) {
-                    a.foot = { ...dest };
-                }
-                a.stage = targetStage;
-                a.route = [];
-                a.index = 0;
+            const plan = resolveResidentActivityPlan(s, grid, i, dayProgress);
+            if (a.stage !== plan.stage || a.beat !== plan.beat || !a.goal) {
+                teleportLocomotion(a.motor, plan.destination);
+                faceLocomotionToward(a.motor, plan.focus);
+                a.stage = plan.stage;
+                a.beat = plan.beat;
+                a.activity = plan.activity;
                 a.goal = 'routed';
-                this.pose(a, false, targetStage === 2 && a.job !== 'stores', 0);
+                a.goalDest = { ...plan.destination };
+                a.goalAnchor = plan.focus;
+                a.activeWork = plan.activeWork;
+                const visualWork = plan.activeWork || plan.activity === 'check-wagon-crates';
+                a.arrivedIdleMs = visualWork ? SETTLER_WORK_SETTLE_MS : 0;
+                a.leavingWorkMs = 0;
+                this.applySettlerVisual(a, visualWork, 0);
             }
         }
     }
@@ -384,48 +620,96 @@ export class ClearingView {
         ms: number,
         time: number,
         dayProgress: number,
-        pausedActorId: string | null = null
+        pausedActorId: string | null = null,
+        approachOverride: { readonly actorId: string; readonly target: Point; readonly focus: Point; readonly workOnArrive?: boolean } | null = null
     ) {
+        const npcPeers: PeerBody[] = this.workers.map(w => ({
+            id: w.id,
+            foot: w.foot,
+            moving: w.motor.moving
+        }));
+
         for (const [i, a] of this.workers.entries()) {
-            let moving = false;
+            let intent: MovementIntent;
+            const isApproaching = approachOverride?.actorId === a.id && a.id !== pausedActorId;
             if (a.id === pausedActorId) {
-                // Individual conversation pause: only this resident stops and faces the player.
-                const dx = this.player.foot.x - a.foot.x;
-                const dy = this.player.foot.y - a.foot.y;
-                if (Math.abs(dx) > 0.05 || Math.abs(dy) > 0.05) {
-                    a.back = dy < -0.3;
-                    a.left = dx < -0.12;
+                // Individual conversation pause: decelerate smoothly and turn to face the player,
+                // keeping existing schedule route intact to resume cleanly when conversation closes.
+                intent = { kind: 'stop', faceToward: this.player.foot };
+            } else if (isApproaching && approachOverride) {
+                const movedTarget =
+                    !a.approachActive ||
+                    !a.goalDest ||
+                    Math.hypot(approachOverride.target.x - a.goalDest.x, approachOverride.target.y - a.goalDest.y) > 0.65;
+                a.approachActive = true;
+                a.goalAnchor = approachOverride.focus;
+                if (movedTarget) {
+                    a.goalDest = { ...approachOverride.target };
+                    const path = findPath(grid, a.foot, approachOverride.target, {
+                        radius: SETTLER_MOVEMENT_CONFIG.collisionRadius
+                    });
+                    assignLocomotionPath(a.motor, path ?? []);
                 }
-                this.pose(a, false, false, time + i * 170);
-                continue;
+                intent = { kind: 'follow-path', faceOnArrive: approachOverride.focus };
+            } else {
+                if (a.approachActive) {
+                    a.approachActive = false;
+                    a.goal = '';
+                }
+                const scheduledStage = scheduledStageForResident(dayProgress, i);
+                const scheduledBeat = activityBeatForResident(dayProgress, i);
+                if (!a.goal || a.stage !== scheduledStage || a.beat !== scheduledBeat) {
+                    const plan = resolveResidentActivityPlan(s, grid, i, dayProgress);
+                    const movedTarget =
+                        !a.goal ||
+                        !a.goalDest ||
+                        Math.hypot(plan.destination.x - a.goalDest.x, plan.destination.y - a.goalDest.y) > 0.25;
+
+                    a.stage = plan.stage;
+                    a.beat = plan.beat;
+                    a.activity = plan.activity;
+                    a.goal = 'routed';
+                    a.goalAnchor = plan.focus;
+                    a.activeWork = plan.activeWork;
+
+                    if (movedTarget) {
+                        a.goalDest = { ...plan.destination };
+                        const path = findPath(grid, a.foot, plan.destination, {
+                            radius: SETTLER_MOVEMENT_CONFIG.collisionRadius
+                        });
+                        assignLocomotionPath(a.motor, path ?? []);
+                    }
+                }
+                intent = { kind: 'follow-path', faceOnArrive: a.goalAnchor };
             }
 
-            const scheduledStage = scheduledStageForResident(dayProgress, i);
-            if (a.stage !== scheduledStage) {
-                a.stage = scheduledStage;
-                a.goal = '';
-            }
+            stepCharacterMotor(
+                a.motor,
+                intent,
+                SETTLER_MOVEMENT_CONFIG,
+                grid,
+                ms,
+                a.id === pausedActorId ? [] : npcPeers,
+                a.id
+            );
 
-            if (!a.goal) {
-                const target = routine(s, i, a.stage);
-                const path = route(grid, a.foot, target);
-                a.route = path ?? [];
-                a.index = 0;
-                a.goal = 'routed';
-                if (a.route.length) a.route.unshift(centre(a.foot));
-                if (path) a.route.push({ x: target.x + (i % 3 - 1) * 0.29, y: target.y + (i % 2 - 0.5) * 0.48 });
+            const visualWork = isApproaching
+                ? Boolean(approachOverride?.workOnArrive)
+                : (a.activeWork || a.activity === 'check-wagon-crates');
+            const canWork =
+                a.id !== pausedActorId &&
+                visualWork &&
+                !a.motor.moving &&
+                a.motor.arrived;
+            if (a.inWorkPose && a.motor.moving) {
+                a.leavingWorkMs = SETTLER_WORK_RELEASE_MS;
+            } else if (a.leavingWorkMs > 0) {
+                a.leavingWorkMs = Math.max(0, a.leavingWorkMs - ms);
             }
-            const next = a.route[a.index];
-            if (next) {
-                const dx = next.x - a.foot.x, dy = next.y - a.foot.y, dist = Math.hypot(dx, dy);
-                const step = ms * 0.00165;
-                if (dist <= step) { a.foot = { ...next }; a.index++; }
-                else { a.foot.x += dx / dist * step; a.foot.y += dy / dist * step; }
-                if (dist > 0.04) { a.back = dy < -0.3; a.left = dx < -0.12; }
-                moving = true;
-            }
-            const working = a.stage === 2 && !moving && (a.job.startsWith('build/') || a.job.startsWith('staff/') || a.job !== 'stores');
-            this.pose(a, moving, working, time + i * 170);
+            a.arrivedIdleMs = canWork
+                ? Math.min(SETTLER_WORK_SETTLE_MS + 1000, a.arrivedIdleMs + ms)
+                : 0;
+            this.applySettlerVisual(a, canWork, time + i * 170);
         }
         for (const prop of this.props) prop.update(this.player.sprite, ms, time);
         for (const prop of this.staticProps) prop.update(this.player.sprite, ms, time);

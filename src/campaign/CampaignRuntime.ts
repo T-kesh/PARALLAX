@@ -72,6 +72,14 @@ export class CampaignRuntime {
         return new CampaignRuntime(new CampaignStore(storage, key), simulationOptions);
     }
 
+    static startFreshWorld(
+        storage: StorageLike,
+        key?: string,
+        simulationOptions?: Omit<WorldSimulationOptions, 'onSettled'>
+    ): CampaignRuntime {
+        return new CampaignRuntime(CampaignStore.createFreshWorld(storage, key), simulationOptions);
+    }
+
     get state(): WorldState {
         return this.store.state;
     }

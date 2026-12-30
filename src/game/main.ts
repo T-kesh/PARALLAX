@@ -43,9 +43,16 @@ export async function startGame(
     const onStep = (_time: number, delta: number) => {
         runtime.simulation.step(delta);
     };
-    const onPageHide = () => runtime.simulation.checkpointClock();
+    const onPageHide = () => {
+        if (runtime.state.homeSettlement.opening.stage !== 'awakening') {
+            runtime.simulation.checkpointClock();
+        }
+    };
     const onVisibilityChange = () => {
-        if (document.visibilityState === 'hidden') {
+        if (
+            document.visibilityState === 'hidden' &&
+            runtime.state.homeSettlement.opening.stage !== 'awakening'
+        ) {
             runtime.simulation.checkpointClock();
         }
     };

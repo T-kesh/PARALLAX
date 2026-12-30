@@ -1,4 +1,13 @@
 import {
+    createCompletedConstructionIntroState,
+    createInitialConstructionIntroState
+} from '../founding/ConstructionIntro.ts';
+import {
+    clearingDisplayName,
+    createCompletedOpeningState,
+    type OpeningStage
+} from '../founding/Opening.ts';
+import {
     createInitialWorldState,
     ESCORT_SURVEY_HEXES,
     HOME_COORDINATE,
@@ -21,6 +30,79 @@ export class CampaignStorageConflict extends Error { }
 export interface CampaignLoadResult {
     readonly state: WorldState;
     readonly migratedFrom: readonly ('founding-v1' | 'charter-v1')[];
+}
+
+export interface StoredWorldSummary {
+    readonly exists: boolean;
+    readonly source: 'v2' | 'legacy-v1' | 'none';
+    readonly openingStage: OpeningStage | null;
+    readonly day: number | null;
+    readonly clearingName: string | null;
+    readonly residentCount: number | null;
+}
+
+/**
+ * Inspects local storage without mutating or migrating any saved data so the
+ * entry flow can decide whether to boot straight into a new-world awakening
+ * or offer Continue World / Begin New World.
+ */
+export function inspectStoredWorld(
+    storage: StorageLike,
+    key = CAMPAIGN_STORAGE_KEY
+): StoredWorldSummary {
+    const rawV2 = storage.getItem(key);
+    if (rawV2 !== null) {
+        try {
+            const parsed = JSON.parse(rawV2) as Partial<WorldState>;
+            const opening = parsed?.homeSettlement?.opening ?? createCompletedOpeningState();
+            const day = typeof parsed?.clock?.settlementShift === 'number'
+                ? parsed.clock.settlementShift
+                : null;
+            const residentCount = Array.isArray(parsed?.homeSettlement?.residents)
+                ? parsed.homeSettlement.residents.length + 1
+                : null;
+            return {
+                exists: true,
+                source: 'v2',
+                openingStage: opening.stage ?? 'settled',
+                day,
+                clearingName: clearingDisplayName(opening),
+                residentCount
+            };
+        } catch {
+            return {
+                exists: true,
+                source: 'v2',
+                openingStage: null,
+                day: null,
+                clearingName: null,
+                residentCount: null
+            };
+        }
+    }
+
+    if (
+        key === CAMPAIGN_STORAGE_KEY &&
+        (storage.getItem(LEGACY_FOUNDING_KEY) !== null || storage.getItem(LEGACY_CHARTER_KEY) !== null)
+    ) {
+        return {
+            exists: true,
+            source: 'legacy-v1',
+            openingStage: 'settled',
+            day: null,
+            clearingName: 'Alder Clearing',
+            residentCount: null
+        };
+    }
+
+    return {
+        exists: false,
+        source: 'none',
+        openingStage: null,
+        day: null,
+        clearingName: null,
+        residentCount: null
+    };
 }
 
 function tryMigrateLegacy(storage: StorageLike): CampaignLoadResult | null {
@@ -62,7 +144,9 @@ function tryMigrateLegacy(storage: StorageLike): CampaignLoadResult | null {
             invite: Boolean(parsed.invite),
             agreement: Boolean(parsed.agreement),
             delivered: Number(parsed.delivered),
-            completedShift: parsed.completedShift === null ? null : Number(parsed.completedShift)
+            completedShift: parsed.completedShift === null ? null : Number(parsed.completedShift),
+            opening: createCompletedOpeningState(),
+            construction: createCompletedConstructionIntroState()
         };
         const known = Array.isArray(parsed.known) ? (parsed.known as string[]) : [ESCORT_SURVEY_HEXES[0]];
         next.knowledge.discoveredHexes = [...new Set(known)];
@@ -174,6 +258,35 @@ export class CampaignStore {
                     ) {
                         (obj.clock as Record<string, unknown>).dayElapsedMs = 0;
                     }
+                    if (
+                        obj.homeSettlement &&
+                        typeof obj.homeSettlement === 'object'
+                    ) {
+                        const hs = obj.homeSettlement as Record<string, unknown>;
+                        const hadNoOpening = !('opening' in hs);
+                        if (hadNoOpening) {
+                            // Pre-Act-I saves already belong to an active settlement; do not replay awakening.
+                            hs.opening = createCompletedOpeningState();
+                        } else if (hs.opening && typeof hs.opening === 'object') {
+                            const op = hs.opening as Record<string, unknown>;
+                            const isSettled = op.stage === 'settled';
+                            if (!('arrivedAtClearing' in op)) {
+                                op.arrivedAtClearing = isSettled || op.stage === 'met-settler';
+                            }
+                            if (!('chapterTitleShown' in op)) {
+                                op.chapterTitleShown = isSettled;
+                            }
+                        }
+                        if (!('construction' in hs)) {
+                            const hasExtraBuildings = Array.isArray(hs.buildings) && hs.buildings.length > 2;
+                            const completedShift = hs.completedShift !== null && hs.completedShift !== undefined;
+                            // Pre-Act-I saves or worlds that already started building keep immediate Build access;
+                            // newer Act I saves with only Wagon + Cookfire organically experience the construction intro.
+                            hs.construction = (hadNoOpening || hasExtraBuildings || completedShift)
+                                ? createCompletedConstructionIntroState()
+                                : createInitialConstructionIntroState();
+                        }
+                    }
                 }
                 validateWorldState(parsed);
             } catch {
@@ -203,6 +316,22 @@ export class CampaignStore {
 
     get state(): WorldState {
         return this._state;
+    }
+
+    /**
+     * Explicitly starts a brand-new world in Alder Clearing at the Act I
+     * awakening stage and persists it immediately into the v2 key.
+     * Because the v2 key is written directly, any lingering legacy v1 keys are
+     * safely bypassed and will never silently resurrect an old world on reload.
+     */
+    static createFreshWorld(
+        storage: StorageLike,
+        key = CAMPAIGN_STORAGE_KEY
+    ): CampaignStore {
+        const fresh = createInitialWorldState();
+        validateWorldState(fresh);
+        storage.setItem(key, JSON.stringify(fresh));
+        return new CampaignStore(storage, key);
     }
 
     commit(mutator: (draft: WorldState) => void): WorldState {

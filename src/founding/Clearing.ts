@@ -11,18 +11,73 @@ export const DEFINITIONS = {
     garden: { name: 'Kitchen garden', cost: 3, width: 3, height: 2, effort: 2, capacity: 2, purpose: 'Each gardener harvests 5 meals per shift.' },
     yard: { name: 'Timber yard', cost: 3, width: 2, height: 2, effort: 2, capacity: 2, purpose: 'Each woodworker cuts 3 timber per shift.' }
 } as const;
-export const WIDTH = 26, HEIGHT = 21;
+export const WORLD_WIDTH = 1536, WORLD_HEIGHT = 1885;
+export const WIDTH = 26, HEIGHT = 53;
+const PROJECTION_REF_Y = 21;
 export const PLAYER_RADIUS = 0.13;
 export const EXIT = { x: 2, y: 11 }, GATHER = { x: 14, y: 12 }, WOOD = { x: 5, y: 7 };
 export const BERRIES = { x: 19, y: 9 }, BEDS = { x: 8, y: 14 };
 export const START = { x: 11.5, y: 11.5 };
+/** Secluded southern woodland hollow where the outsider first regains consciousness. */
+export const AWAKENING_START = { x: 18.8, y: 47.4 };
+/** Weathered mossy oak stump & three-stone trail cairn marking the northward footpath. */
+export const TRAIL_CAIRN = { x: 18.8, y: 40.9 };
+/** Y threshold where the player leaves the hollow and discovers the worn footpath north. */
+export const TRAIL_DISCOVERY_Y = 41.8;
+/** Y threshold where the winding woodland path opens into Alder Clearing. */
+export const CLEARING_ARRIVAL_Y = 17.0;
 export const FIXED = [EXIT, GATHER, WOOD, BERRIES, BEDS];
 export const MEADOWS = [{ x: 15, y: 8 }, { x: 9, y: 15 }, { x: 14, y: 6 }, { x: 17, y: 14 }];
-export const TREES = [[2.5,5,210],[4,3.4,154],[19,2.5,181],[23.7,9,195],[24.1,15.4,182],[3,18.6,205],[21.8,19.2,193]] as const;
-export function project(p: Point): Point { return { x: 66 + p.x * 49 + (HEIGHT - p.y) * 12, y: 90 + p.y * 34 }; }
+export const TREES = [
+    [2.5,5,210],[4,3.4,154],[19,2.5,181],[23.7,9,195],[24.1,15.4,182],[3,18.6,205],[21.8,19.2,193],
+    // Oaks framing the upper transition from southern woods into Alder Clearing
+    [6.5,22.8,212],[15.8,22.6,204],
+    [5.2,27.6,224],[16.6,27.4,218],[22.8,27.2,226],
+    // Oaks framing the winding woodland footpath S-curve
+    [6.2,33.4,228],[19.4,33.8,220],
+    [8.8,39.6,226],[23.2,39.8,232],
+    // Oaks enclosing the secluded Awakening Woodland Hollow
+    [12.2,46.2,236],[24.8,45.8,232],
+    [15.4,51.6,228],[24.2,51.4,224]
+] as const;
+
+export interface WoodlandPropPlacement {
+    /** 0 = mossy boulders, 1 = fallen mossy oak log, 2 = fern/hazel thicket, 3 = mossy stump & trail cairn. */
+    readonly frame: 0 | 1 | 2 | 3;
+    readonly x: number;
+    readonly y: number;
+    readonly w: number;
+    readonly blocks: boolean;
+}
+
+/**
+ * Environmental storytelling & natural woodland boundary props lining the
+ * secluded awakening hollow and winding northern approach path.
+ */
+export const WOODLAND_PROPS: readonly WoodlandPropPlacement[] = [
+    // Environmental storytelling landmarks along the hollow & path
+    { frame: 2, x: 19.5, y: 40.4, w: 94, blocks: false },
+    { frame: 3, x: TRAIL_CAIRN.x, y: TRAIL_CAIRN.y, w: 108, blocks: true },
+    { frame: 1, x: 14.0, y: 48.8, w: 174, blocks: true },
+    { frame: 0, x: 21.0, y: 51.0, w: 148, blocks: true },
+    { frame: 0, x: 23.4, y: 47.4, w: 146, blocks: true },
+    { frame: 1, x: 18.2, y: 31.4, w: 162, blocks: true },
+    { frame: 0, x: 8.4, y: 36.2, w: 152, blocks: true },
+    { frame: 0, x: 8.2, y: 25.0, w: 142, blocks: true },
+    // Wild fern & hazel thickets softening woodland borders and natural bends
+    { frame: 2, x: 7.4, y: 27.8, w: 136, blocks: true },
+    { frame: 2, x: 15.2, y: 27.6, w: 138, blocks: true },
+    { frame: 2, x: 19.6, y: 27.5, w: 146, blocks: false },
+    { frame: 2, x: 11.4, y: 42.6, w: 138, blocks: true },
+    { frame: 2, x: 21.8, y: 36.8, w: 144, blocks: true },
+    { frame: 2, x: 12.6, y: 48.0, w: 132, blocks: true },
+    { frame: 2, x: 17.8, y: 50.8, w: 136, blocks: true },
+    { frame: 2, x: 22.8, y: 49.4, w: 138, blocks: true }
+] as const;
+export function project(p: Point): Point { return { x: 66 + p.x * 49 + (PROJECTION_REF_Y - p.y) * 12, y: 90 + p.y * 34 }; }
 export function unproject(p: Point): Point {
     const y = (p.y - 90) / 34;
-    return { x: (p.x - 66 - (HEIGHT - y) * 12) / 49, y };
+    return { x: (p.x - 66 - (PROJECTION_REF_Y - y) * 12) / 49, y };
 }
 export function size(b: Pick<Building, 'kind' | 'turned'>) {
     const d = DEFINITIONS[b.kind];
@@ -34,10 +89,6 @@ export function door(b: Building): Point {
 }
 export const centre = (p: Point) => ({ x: Math.floor(p.x) + 0.5, y: Math.floor(p.y) + 0.5 });
 export const cellId = (x: number, y: number) => Math.floor(x) + WIDTH * Math.floor(y);
-export const WORLD_WIDTH = 1536, WORLD_HEIGHT = 1024;
-export const WOODLAND_PROPS: readonly (Point & {
-    frame: 0 | 1 | 2 | 3; w: number; blocks: boolean;
-})[] = [];
 
 // The grid reserves a trunk or boulder cell. Only hard bases extend the
 // collision boundary beyond the reserved cell. Measure in the
@@ -72,13 +123,67 @@ function clearOfScenery(grid: Uint8Array, x: number, y: number, radius: number) 
     return true;
 }
 function meadow(x: number, y: number) {
-    return x >= 2 && x < WIDTH - 2 && y >= 3 && y < HEIGHT - 2 &&
+    return x >= 2 && x < WIDTH - 2 && y >= 3 && y < 19 &&
         !(x < 5 && y < 6) && !(x > 21 && y > 15);
+}
+const TRAIL_WAYPOINTS: readonly [number, number][] = [
+    [736, 770],
+    [900, 620],
+    [1021, 542],
+    [1110, 492],
+    [1315, 674],
+    [1555, 532],
+    [1715, 670]
+];
+
+function trailCenterWorldX(worldY: number): number {
+    if (worldY <= TRAIL_WAYPOINTS[0][0]) return TRAIL_WAYPOINTS[0][1];
+    for (let i = 1; i < TRAIL_WAYPOINTS.length; i++) {
+        const [y0, x0] = TRAIL_WAYPOINTS[i - 1];
+        const [y1, x1] = TRAIL_WAYPOINTS[i];
+        if (worldY <= y1) {
+            const t = (worldY - y0) / (y1 - y0);
+            return x0 + (x1 - x0) * t;
+        }
+    }
+    return TRAIL_WAYPOINTS[TRAIL_WAYPOINTS.length - 1][1];
+}
+
+/**
+ * Secluded southern woodland awakening hollow (`y = 44..49`) connected by a
+ * natural curving woodland footpath (`y = 19..44`) up to Alder Clearing's fork,
+ * framed organically by painted oaks, mossy boulders, fallen oak trunks, and ferns.
+ */
+export function approachTrail(x: number, y: number) {
+    if (y < 19 || y > 49) return false;
+    const p = project({ x: x + 0.5, y: y + 0.5 });
+    // Secluded woodland hollow pocket where the player awakens and can explore around
+    if (y >= 44) {
+        const dx = (p.x - 665) / 192;
+        const dy = (p.y - 1688) / 108;
+        if (dx * dx + dy * dy <= 1.0) return true;
+    }
+    // Winding woodland footpath with natural wildflower verge breathing room
+    if (y <= 47) {
+        const cx = trailCenterWorldX(p.y);
+        const halfWidth = y < 25 ? 148 : 128;
+        if (Math.abs(p.x - cx) <= halfWidth) return true;
+    }
+    return false;
 }
 export function occupancy(buildings: readonly Building[]) {
     const grid = new Uint8Array(WIDTH * HEIGHT);
-    for (let y = 0; y < HEIGHT; y++) for (let x = 0; x < WIDTH; x++) grid[cellId(x, y)] = Number(meadow(x, y));
-    for (const [x,y] of TREES) grid[cellId(x,y)] = 0;
+    for (let y = 0; y < HEIGHT; y++) for (let x = 0; x < WIDTH; x++) {
+        grid[cellId(x, y)] = Number(meadow(x, y) || approachTrail(x, y));
+    }
+    for (const [x,y] of TREES) {
+        if (x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT) grid[cellId(x,y)] = 0;
+    }
+    for (const prop of WOODLAND_PROPS) {
+        if (prop.blocks && prop.x >= 0 && prop.x < WIDTH && prop.y >= 0 && prop.y < HEIGHT) {
+            grid[cellId(prop.x, prop.y)] = 0;
+        }
+    }
     for (const x of [6,7]) grid[cellId(x,13)] = 0;
     for (const b of buildings) {
         const { w, h } = size(b);
@@ -173,7 +278,7 @@ export function placementProblem(buildings: Building[], candidate: Building, peo
         p.y + pad > candidate.y && p.y - pad < candidate.y + h;
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
         const x = candidate.x + i, y = candidate.y + j;
-        if (!walkable(grid, x, y)) return 'The footprint crosses trees or an existing building.';
+        if (!walkable(grid, x, y) || !meadow(x, y)) return 'The footprint crosses trees or an existing building.';
         if (y === EXIT.y) return 'Keep the council road clear.';
     }
     if (FIXED.some(overlapsFixed) || people.some(overlapsPerson)) {

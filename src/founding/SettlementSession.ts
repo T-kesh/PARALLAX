@@ -5,6 +5,7 @@ import {
     DEFINITIONS,
     door,
     GATHER,
+    MEADOWS,
     occupancy,
     placementProblem,
     walkable,
@@ -14,6 +15,17 @@ import {
     type Point
 } from './Clearing.ts';
 import { CampaignRuntime } from '../campaign/CampaignRuntime.ts';
+import {
+    canPlayerBuild,
+    COMMUNITY_SHELTER_SITE,
+    type ConstructionIntroState,
+    type ConstructionJudgement
+} from './ConstructionIntro.ts';
+import {
+    RESIDENT_OPENING_VOICE,
+    type OpeningContribution,
+    type OpeningState
+} from './Opening.ts';
 import {
     CAMPAIGN_STORAGE_KEY,
     type StorageLike
@@ -63,6 +75,8 @@ export interface FoundingState {
     delivered: number;
     perspective: 'settlement' | 'region';
     completedShift: number | null;
+    opening: OpeningState;
+    construction: ConstructionIntroState;
 }
 
 export const DELIVERY = 4;
@@ -99,7 +113,9 @@ export function projectFoundingState(world: WorldState): FoundingState {
         agreement: h.agreement,
         delivered: h.delivered,
         perspective: world.campaign.activePerspective === 'region' ? 'region' : 'settlement',
-        completedShift: h.completedShift
+        completedShift: h.completedShift,
+        opening: h.opening,
+        construction: h.construction
     };
 }
 
@@ -283,13 +299,211 @@ export class SettlementSession {
         });
     }
 
+    finishAwakening() {
+        if (this.runtime.state.homeSettlement.opening.stage !== 'awakening') return;
+        this.commit(w => {
+            if (w.homeSettlement.opening.stage === 'awakening') {
+                w.homeSettlement.opening.stage = 'exploring';
+            }
+        });
+    }
+
+    markClearingArrived() {
+        if (this.runtime.state.homeSettlement.opening.arrivedAtClearing) return;
+        this.commit(w => {
+            w.homeSettlement.opening.arrivedAtClearing = true;
+        });
+    }
+
+    inspectWagon() {
+        if (this.runtime.state.homeSettlement.opening.inspectedWagon) return;
+        this.commit(w => {
+            w.homeSettlement.opening.inspectedWagon = true;
+        });
+    }
+
+    meetResident(id: string) {
+        const current = this.runtime.state.homeSettlement.opening;
+        const voice = RESIDENT_OPENING_VOICE[id];
+        const needsRecord = !current.metResidents.includes(id);
+        const needsName = Boolean(voice?.teachesClearingName && !current.learnedClearingName);
+        const needsArrival = !current.arrivedAtClearing;
+        const needsStage = current.stage === 'awakening' || current.stage === 'exploring';
+        if (!needsRecord && !needsName && !needsArrival && !needsStage) return;
+
+        this.commit(w => {
+            const opening = w.homeSettlement.opening;
+            if (!opening.metResidents.includes(id)) {
+                opening.metResidents.push(id);
+            }
+            if (voice?.teachesClearingName) {
+                opening.learnedClearingName = true;
+            }
+            opening.arrivedAtClearing = true;
+            if (opening.stage === 'awakening' || opening.stage === 'exploring') {
+                opening.stage = 'met-settler';
+            }
+        });
+    }
+
+    /**
+     * Completes the outsider's first meaningful contribution to Alder Clearing.
+     * Returns `true` when the Act I chapter title announcement should play
+     * (guaranteed at most once per world and persisted atomically).
+     */
+    completeOpeningContribution(task: Exclude<OpeningContribution, 'restored'>): boolean {
+        let shouldShowChapterTitle = false;
+        this.commit(w => {
+            const h = w.homeSettlement;
+            demand(h.opening.stage !== 'settled' && h.opening.helpedTask === null, 'You have already earned your place at the fire.');
+            if (task === 'oren-timber') {
+                h.timber += 1;
+                if (!h.opening.metResidents.includes('oren')) h.opening.metResidents.push('oren');
+            } else {
+                h.meals += 1;
+                if (!h.opening.metResidents.includes('mara')) h.opening.metResidents.push('mara');
+            }
+            shouldShowChapterTitle = !h.opening.chapterTitleShown;
+            h.opening.learnedClearingName = true;
+            h.opening.arrivedAtClearing = true;
+            h.opening.helpedTask = task;
+            h.opening.stage = 'settled';
+            h.opening.chapterTitleShown = true;
+            w.campaign.milestones['opening-complete'] = w.clock.settlementShift;
+        });
+        return shouldShowChapterTitle;
+    }
+
+    /**
+     * Opens the organic construction introduction once the protagonist has earned
+     * goodwill at the fire in Act I (never re-triggers once already started or unlocked).
+     */
+    unlockConstructionInvitation() {
+        const h = this.runtime.state.homeSettlement;
+        if (h.opening.stage !== 'settled' || h.construction.stage !== 'locked') return;
+        this.commit(w => {
+            if (w.homeSettlement.opening.stage === 'settled' && w.homeSettlement.construction.stage === 'locked') {
+                w.homeSettlement.construction.stage = 'invited';
+            }
+        });
+    }
+
+    /**
+     * Accepts Oren's invitation to help set Alder Clearing's first timber shelter frame.
+     * Stakes the real community dwelling worksite on dry ground (reserving 4 camp timber
+     * and assigning Oren as carpenter) and transitions to `'gather-timber'`.
+     */
+    acceptConstructionInvitation(people: readonly Point[] = []): string {
+        let createdSiteId = '';
+        this.commit(w => {
+            const h = w.homeSettlement;
+            demand(h.opening.stage === 'settled', 'Earn a place at the fire before joining camp projects.');
+            demand(h.construction.stage === 'invited', 'No construction invitation is waiting.');
+            demand(h.timber >= DEFINITIONS.dwelling.cost, 'More camp timber is needed to stake the shelter frame.');
+
+            const candidates: Point[] = [
+                { x: COMMUNITY_SHELTER_SITE.x, y: COMMUNITY_SHELTER_SITE.y },
+                ...MEADOWS
+            ];
+            let chosen: Building | null = null;
+            for (const spot of candidates) {
+                const candidate = creating('b' + h.nextId, 'dwelling', spot, false);
+                if (!placementProblem(h.buildings, candidate, [h.leader, ...people])) {
+                    chosen = candidate;
+                    break;
+                }
+            }
+            if (!chosen) {
+                // Fallback ignoring transient actor overlap (ClearingView clears actors cleanly after sync).
+                for (const spot of candidates) {
+                    const candidate = creating('b' + h.nextId, 'dwelling', spot, false);
+                    if (!placementProblem(h.buildings, candidate, [])) {
+                        chosen = candidate;
+                        break;
+                    }
+                }
+            }
+            demand(chosen, 'No dry meadow ground is open for the shelter frame.');
+
+            h.timber -= chosen.reserved;
+            h.nextId++;
+            h.buildings.push(chosen);
+            const carpenter = h.residents.find(r => r.id === 'oren');
+            if (carpenter && !carpenter.job.startsWith('build/')) {
+                carpenter.job = 'build/' + chosen.id;
+            }
+            h.construction.siteId = chosen.id;
+            h.construction.stage = 'gather-timber';
+            createdSiteId = chosen.id;
+        });
+        return createdSiteId;
+    }
+
+    /** Records fetching seasoned ash sill timbers from the supply wagon. */
+    gatherConstructionTimber() {
+        this.commit(w => {
+            const c = w.homeSettlement.construction;
+            demand(c.stage === 'gather-timber', 'No sill timbers are waiting to be hauled.');
+            c.stage = 'inspect-site';
+        });
+    }
+
+    /**
+     * Completes the physical sill-setting and practical judgement step at Oren's
+     * shelter frame, visibly advancing the real worksite and moving to Mara's recognition.
+     */
+    completeConstructionTask(judgement: ConstructionJudgement) {
+        this.commit(w => {
+            const h = w.homeSettlement;
+            const c = h.construction;
+            demand(c.stage === 'inspect-site', 'Bring the seasoned timbers to Oren’s shelter frame first.');
+            c.judgement = judgement;
+            c.stage = 'recognition';
+
+            const site = c.siteId ? h.buildings.find(b => b.id === c.siteId) : undefined;
+            if (site && busy(site)) {
+                const total = effort(site);
+                const cost = site.level ? 3 : DEFINITIONS[site.kind].cost;
+                site.work = Math.min(total - 1, site.work + 1);
+                site.helped = true;
+                site.reserved = Math.ceil(Math.max(0, total - site.work) * cost / total);
+            }
+        });
+    }
+
+    /**
+     * Completes Mara's recognition conversation and permanently grants earned
+     * building participation within Alder Clearing's surveyed meadow.
+     */
+    completeConstructionIntro() {
+        this.commit(w => {
+            const c = w.homeSettlement.construction;
+            demand(c.stage === 'recognition', 'Help set the shelter frame with Oren before requesting building access.');
+            c.stage = 'unlocked';
+            c.buildingUnlocked = true;
+            w.campaign.milestones['construction-earned'] = w.clock.settlementShift;
+        });
+    }
+
     view(p: FoundingState['perspective']) {
         this.runtime.setPerspective(p);
     }
 
-    place(kind: Plan, p: Point, turned: boolean, people: readonly Point[] = []) {
+    place(
+        kind: Plan,
+        p: Point,
+        turned: boolean,
+        people: readonly Point[] = [],
+        options?: { readonly requireUnlocked?: boolean }
+    ) {
         this.commit(w => {
             const h = w.homeSettlement;
+            if (options?.requireUnlocked) {
+                demand(
+                    canPlayerBuild(h.construction),
+                    'Help Oren set Alder Clearing’s first shelter frame and speak with Mara before laying foundations.'
+                );
+            }
             const b = creating('b' + h.nextId, kind, p, turned);
             const problem = placementProblem(h.buildings, b, [h.leader, ...people]);
             demand(!problem, problem);
@@ -327,6 +541,10 @@ export class SettlementSession {
             const h = w.homeSettlement;
             const b = h.buildings.find(b => b.id === id);
             demand(b && busy(b), 'Only unfinished work can be cancelled.');
+            demand(
+                h.construction.siteId !== id || canPlayerBuild(h.construction),
+                'Oren’s community shelter frame cannot be torn down while you are still helping set it.'
+            );
             h.timber += b.reserved;
             b.reserved = 0;
             b.work = 0;
